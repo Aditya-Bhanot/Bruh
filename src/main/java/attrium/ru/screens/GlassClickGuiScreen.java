@@ -56,6 +56,7 @@ import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.MultiModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import attrium.ru.api.settings.impl.StringSetting;
 import attrium.ru.utils.sound.SoundUtil;
 
@@ -229,6 +230,8 @@ public class GlassClickGuiScreen extends Screen {
         float toggleAnim = 0.0F;
 
         double lastCachedNumberValue = Double.NaN;
+        double lastCachedRangeLow = Double.NaN;
+        double lastCachedRangeHigh = Double.NaN;
         String cachedFormattedValue = "";
         Component cachedValueComponent = Component.empty();
         int cachedValueTextWidth = 0;
@@ -378,6 +381,10 @@ public class GlassClickGuiScreen extends Screen {
     private CachedSettingEntry activeDraggingSliderEntry = null;
     private int activeSliderTrackX = 0;
     private int activeSliderTrackW = 1;
+    private CachedSettingEntry activeDraggingRangeEntry = null;
+    private int activeDraggingRangeThumb = -1;
+    private int activeRangeTrackX = 0;
+    private int activeRangeTrackW = 1;
 
     private boolean wasLeftMouseDown = false;
     // [ATTRIUM-MASTER-GUI-FIXED]
@@ -1322,6 +1329,8 @@ public class GlassClickGuiScreen extends Screen {
                 }
                 if (se.type == 1) {
                     updateCachedSliderStringIfNeeded(se);
+                } else if (se.type == 5) {
+                    updateCachedRangeStringIfNeeded(se);
                 }
             }
         }
@@ -1333,6 +1342,24 @@ public class GlassClickGuiScreen extends Screen {
         if (Double.compare(val, se.lastCachedNumberValue) != 0 || se.cachedFormattedValue.isEmpty()) {
             se.lastCachedNumberValue = val;
             se.cachedFormattedValue = formatSliderValue(val, se.step);
+            se.cachedValueComponent = Component.literal(se.cachedFormattedValue).withStyle(nunitoRegularStyle);
+            if (this.font != null) {
+                se.cachedValueTextWidth = this.font.width(se.cachedValueComponent);
+            }
+        }
+    }
+
+    private void updateCachedRangeStringIfNeeded(CachedSettingEntry se) {
+        RangeSetting rs = (RangeSetting) se.setting;
+        double lo = rs.getLowValue();
+        double hi = rs.getHighValue();
+        if (Double.compare(lo, se.lastCachedRangeLow) != 0
+                || Double.compare(hi, se.lastCachedRangeHigh) != 0
+                || se.cachedFormattedValue.isEmpty()) {
+            se.lastCachedRangeLow = lo;
+            se.lastCachedRangeHigh = hi;
+            String sfx = rs.getSuffix();
+            se.cachedFormattedValue = formatSliderValue(lo, se.step) + " - " + formatSliderValue(hi, se.step) + sfx;
             se.cachedValueComponent = Component.literal(se.cachedFormattedValue).withStyle(nunitoRegularStyle);
             if (this.font != null) {
                 se.cachedValueTextWidth = this.font.width(se.cachedValueComponent);
@@ -1471,6 +1498,7 @@ public class GlassClickGuiScreen extends Screen {
             case 0 -> SETTING_ROW_HEIGHT;
             case 1 -> (drawerW - se.cachedNameWidth - 68 >= 64) ? SETTING_ROW_HEIGHT : 38;
             case 4 -> (drawerW - se.cachedNameWidth - 34 >= 84) ? SETTING_ROW_HEIGHT : 42;
+            case 5 -> 38;
             case 2, 3 -> {
                 if (se.modeOptions == null || se.modeOptions.length == 0) {
                     yield SETTING_ROW_HEIGHT;
@@ -2290,6 +2318,54 @@ public class GlassClickGuiScreen extends Screen {
                 int fg = rawVal.isEmpty() && !focused ? COLOR_TEXT_DIMMED_GRAY : COLOR_TEXT_BRIGHT_WHITE;
                 enqueueComponentText(Component.literal(disp).withStyle(nunitoRegularStyle), boxX + 6, boxY + 5, fg);
             }
+            case 5 -> {
+                RangeSetting rs = (RangeSetting) se.setting;
+                double minLim = rs.getMinLimit();
+                double maxLim = rs.getMaxLimit();
+                double span = Math.max(1.0E-6D, maxLim - minLim);
+                double loRatio = Mth.clamp((rs.getLowValue() - minLim) / span, 0.0D, 1.0D);
+                double hiRatio = Mth.clamp((rs.getHighValue() - minLim) / span, 0.0D, 1.0D);
+
+                updateCachedRangeStringIfNeeded(se);
+                int valStrX = drawerX + drawerW - 14 - se.cachedValueTextWidth;
+                enqueueComponentText(se.cachedValueComponent, valStrX, labelY, ClientThemeManager.getAccentArgb());
+
+                int trackW = Math.max(80, drawerW - 28);
+                int trackX = labelX;
+                int trackY = curY + 23;
+                int trackH = 4;
+
+                int minCenter = trackX + 4;
+                int maxCenter = trackX + trackW - 4;
+                int lowCenterX = Mth.clamp(trackX + (int) Math.round(trackW * loRatio), minCenter, maxCenter - 8);
+                int highCenterX = Mth.clamp(trackX + (int) Math.round(trackW * hiRatio), minCenter + 8, maxCenter);
+                if (highCenterX - lowCenterX < 8) {
+                    int mid = (lowCenterX + highCenterX) / 2;
+                    lowCenterX = Mth.clamp(mid - 4, minCenter, maxCenter - 8);
+                    highCenterX = lowCenterX + 8;
+                }
+
+                // Full background track + accent active segment strictly between the two thumbs
+                drawRoundedRect(trackX, trackY, trackW, trackH, 2, COLOR_TOGGLE_OFF_BG);
+                drawRoundedRect(lowCenterX, trackY, Math.max(2, highCenterX - lowCenterX), trackH, 2, ClientThemeManager.getAccentArgb());
+
+                // Left thumb (O)
+                if (activeDraggingRangeEntry == se && activeDraggingRangeThumb == 0) {
+                    drawRoundedRect(lowCenterX - 5, trackY - 3, 10, 10, 5, ClientThemeManager.getAccentWithAlpha(0.45F));
+                }
+                drawRoundedRect(lowCenterX - 4, trackY - 2, 8, 8, 4, COLOR_TOGGLE_KNOB_ON);
+
+                // Right thumb (O)
+                if (activeDraggingRangeEntry == se && activeDraggingRangeThumb == 1) {
+                    drawRoundedRect(highCenterX - 5, trackY - 3, 10, 10, 5, ClientThemeManager.getAccentWithAlpha(0.45F));
+                }
+                drawRoundedRect(highCenterX - 4, trackY - 2, 8, 8, 4, COLOR_TOGGLE_KNOB_ON);
+
+                if (activeDraggingRangeEntry == se) {
+                    activeRangeTrackX = trackX;
+                    activeRangeTrackW = trackW;
+                }
+            }
         }
     }
 
@@ -2656,7 +2732,8 @@ public class GlassClickGuiScreen extends Screen {
                 || s instanceof NumberSetting
                 || s instanceof ModeSetting
                 || s instanceof MultiModeSetting
-                || s instanceof StringSetting) {
+                || s instanceof StringSetting
+                || s instanceof RangeSetting) {
             return false;
         }
         String clsName = s.getClass().getSimpleName().toLowerCase(Locale.ROOT);
@@ -3252,6 +3329,9 @@ public class GlassClickGuiScreen extends Screen {
                         opts = extractMultiModeOptions(mms);
                     } else if (s instanceof StringSetting) {
                         type = 4;
+                    } else if (s instanceof RangeSetting rs) {
+                        type = 5;
+                        step = rs.getStep();
                     }
                     if (type != -1) {
                         list.add(new CachedSettingEntry(s, sName, type, step, opts));
@@ -3976,6 +4056,18 @@ public class GlassClickGuiScreen extends Screen {
                 updateCachedSliderStringIfNeeded(activeDraggingSliderEntry);
                 return;
             }
+            if (activeDraggingRangeEntry != null && activeRangeTrackW > 0) {
+                RangeSetting rs = (RangeSetting) activeDraggingRangeEntry.setting;
+                double ratio = Mth.clamp((double) (mouseX - activeRangeTrackX) / (double) activeRangeTrackW, 0.0D, 1.0D);
+                double rawVal = rs.getMinLimit() + ratio * (rs.getMaxLimit() - rs.getMinLimit());
+                if (activeDraggingRangeThumb == 0) {
+                    rs.setLowValue(rawVal);
+                } else {
+                    rs.setHighValue(rawVal);
+                }
+                updateCachedRangeStringIfNeeded(activeDraggingRangeEntry);
+                return;
+            }
             if (draggingPanelOpacitySlider && clientOpacitySliderW > 0) {
                 float r = Mth.clamp((float) (mouseX - clientOpacitySliderX) / (float) clientOpacitySliderW, 0.0F, 1.0F);
                 ClientThemeManager.setPanelOpacity(0.55F + r * 0.40F);
@@ -3994,10 +4086,12 @@ public class GlassClickGuiScreen extends Screen {
                 return;
             }
         } else {
-            if (activeDraggingSliderEntry != null) {
+            if (activeDraggingSliderEntry != null || activeDraggingRangeEntry != null) {
                 saveConfigNow();
             }
             activeDraggingSliderEntry = null;
+            activeDraggingRangeEntry = null;
+            activeDraggingRangeThumb = -1;
             hudDraggingWidgetIndex = -1;
             hudDraggingSliderType = -1;
             if (draggingPanelOpacitySlider || draggingFloatingSizeSlider) {
@@ -4412,6 +4506,35 @@ public class GlassClickGuiScreen extends Screen {
                     activeStringSettingEntry = se;
                     searchFocused = false;
                     friendInputFocused = false;
+                    SoundUtil.playClick();
+                }
+            }
+            case 5 -> {
+                if (leftClicked) {
+                    RangeSetting rs = (RangeSetting) se.setting;
+                    int trackW = Math.max(80, drawerW - 28);
+                    int trackX = labelX;
+                    double minLim = rs.getMinLimit();
+                    double maxLim = rs.getMaxLimit();
+                    double span = Math.max(1.0E-6D, maxLim - minLim);
+                    double lowPx = trackX + trackW * Mth.clamp((rs.getLowValue() - minLim) / span, 0.0D, 1.0D);
+                    double highPx = trackX + trackW * Mth.clamp((rs.getHighValue() - minLim) / span, 0.0D, 1.0D);
+                    double midPx = (lowPx + highPx) * 0.5D;
+                    int chosenThumb = (mouseX <= midPx) ? 0 : 1;
+
+                    activeDraggingRangeEntry = se;
+                    activeDraggingRangeThumb = chosenThumb;
+                    activeRangeTrackX = trackX;
+                    activeRangeTrackW = trackW;
+
+                    double ratio = Mth.clamp((double) (mouseX - trackX) / (double) trackW, 0.0D, 1.0D);
+                    double rawVal = minLim + ratio * span;
+                    if (chosenThumb == 0) {
+                        rs.setLowValue(rawVal);
+                    } else {
+                        rs.setHighValue(rawVal);
+                    }
+                    updateCachedRangeStringIfNeeded(se);
                     SoundUtil.playClick();
                 }
             }
@@ -5134,6 +5257,8 @@ public class GlassClickGuiScreen extends Screen {
                     settingsObj.add(se.name, arr);
                 } else if (se.type == 4 && se.setting instanceof StringSetting ss) {
                     settingsObj.addProperty(se.name, ss.getValue() != null ? ss.getValue() : "");
+                } else if (se.type == 5 && se.setting instanceof RangeSetting rs) {
+                    settingsObj.add(se.name, rs.toJson());
                 }
             }
             // Fallback pass over module.getSettings() so hidden/position settings (e.g. HUD xRatio/yRatio) are also saved
@@ -5154,6 +5279,8 @@ public class GlassClickGuiScreen extends Screen {
                             settingsObj.addProperty(s.getName(), ms.getValue());
                         } else if (s instanceof StringSetting ss) {
                             settingsObj.addProperty(s.getName(), ss.getValue() != null ? ss.getValue() : "");
+                        } else if (s instanceof RangeSetting rs) {
+                            settingsObj.add(s.getName(), rs.toJson());
                         }
                     }
                 }
@@ -5355,6 +5482,9 @@ public class GlassClickGuiScreen extends Screen {
                                 }
                             } else if (se.type == 4 && se.setting instanceof StringSetting ss && valEl.isJsonPrimitive()) {
                                 ss.setValue(valEl.getAsString());
+                            } else if (se.type == 5 && se.setting instanceof RangeSetting rs) {
+                                rs.fromJson(valEl);
+                                updateCachedRangeStringIfNeeded(se);
                             }
                         } catch (Throwable ignored) {
                         }
@@ -5380,6 +5510,8 @@ public class GlassClickGuiScreen extends Screen {
                                         }
                                     } else if (s instanceof StringSetting ss && valEl.isJsonPrimitive()) {
                                         ss.setValue(valEl.getAsString());
+                                    } else if (s instanceof RangeSetting rs) {
+                                        rs.fromJson(valEl);
                                     }
                                 } catch (Throwable settingErr) {
                                     RenderSafeGuard.onConfigSettingError(row.name, s.getName(), settingErr);

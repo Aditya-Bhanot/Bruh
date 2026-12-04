@@ -423,6 +423,9 @@ public final class RotationManager {
         if (!spoofingActive || !(packet instanceof ServerboundMovePlayerPacket movePacket)) {
             return;
         }
+        if (attrium.ru.api.module.impl.combat.AutoPearlCatch.hasLockedPacketRotation()) {
+            return;
+        }
         injectSpoofedRotationIntoMovePacket(movePacket, serverSpoofedYaw, serverSpoofedPitch);
     }
 
@@ -436,9 +439,11 @@ public final class RotationManager {
             return;
         }
         if ((Object) packet instanceof MovePlayerPacketAccessor accessor) {
+            if (!accessor.attrium$hasRot()) {
+                return;
+            }
             accessor.attrium$setYRot(spoofYaw);
             accessor.attrium$setXRot(spoofPitch);
-            accessor.attrium$setHasRot(true);
             return;
         }
         initPacketReflectionOnce();

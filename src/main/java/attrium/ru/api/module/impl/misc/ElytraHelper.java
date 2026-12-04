@@ -9,6 +9,7 @@ import attrium.ru.api.module.impl.combat.MaceTarget;
 import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import attrium.ru.manager.Manager;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
@@ -92,15 +93,10 @@ public class ElytraHelper extends Module {
             "Add subtle millisecond timing jitter between macro stages",
             true
     ));
-    private final NumberSetting minRandomMs = register(new NumberSetting(
-            "Min Random (ms)",
-            "Minimum millisecond delay per stage when Randomization is enabled",
-            50.0D, 0.0D, 250.0D, 5.0D
-    ));
-    private final NumberSetting maxRandomMs = register(new NumberSetting(
-            "Max Random (ms)",
-            "Maximum millisecond delay per stage when Randomization is enabled",
-            100.0D, 0.0D, 250.0D, 5.0D
+    private final RangeSetting randomDelayMs = register(new RangeSetting(
+            "Random Delay (ms)",
+            "Randomized millisecond delay range per stage when Randomization is enabled",
+            50.0D, 100.0D, 0.0D, 250.0D, 5.0D, "ms"
     ));
     private final NumberSetting savedElytraKeyCode = register(new NumberSetting(
             "_elytraHelperKeyCode",
@@ -131,8 +127,7 @@ public class ElytraHelper extends Module {
         super("ElytraHelper", "Advanced hotbar Chestplate <-> Elytra + Glide/Rocket macro", ModuleCategory.MISC);
         instance = this;
         this.slotSelector.visibleWhen(this.swapBackToSelectedSlot::getValue);
-        this.minRandomMs.visibleWhen(this.randomization::getValue);
-        this.maxRandomMs.visibleWhen(this.randomization::getValue);
+        this.randomDelayMs.visibleWhen(this.randomization::getValue);
         this.savedElytraKeyCode.visibleWhen(() -> false);
         int saved = savedElytraKeyCode.getValue().intValue();
         if (saved != -1 && saved != 0) {
@@ -660,12 +655,7 @@ public class ElytraHelper extends Module {
         if (!Boolean.TRUE.equals(randomization.getValue())) {
             return 45L;
         }
-        long a = Math.max(0L, Math.round(minRandomMs.getValue()));
-        long b = Math.max(0L, Math.round(maxRandomMs.getValue()));
-        long lo = Math.min(a, b);
-        long hi = Math.max(a, b);
-        long sampled = (lo == hi) ? lo : ThreadLocalRandom.current().nextLong(lo, hi + 1L);
-        return Math.max(45L, sampled);
+        return Math.max(45L, randomDelayMs.sampleRandomMs());
     }
 
     private int findHotbarItem(Minecraft client, Item item) {

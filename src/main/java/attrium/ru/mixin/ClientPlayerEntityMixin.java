@@ -7,6 +7,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.world.phys.Vec2;
+import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -21,6 +22,7 @@ import attrium.ru.api.events.impl.PlayerTravelEvent;
 import attrium.ru.api.events.impl.PushEvent;
 import attrium.ru.api.events.impl.UsingItemEvent;
 import attrium.ru.api.module.impl.combat.AuraModule;
+import attrium.ru.api.module.impl.combat.AutoPearlCatch;
 import attrium.ru.api.module.impl.combat.aura.AngleConnection;
 import attrium.ru.manager.Manager;
 import attrium.ru.utils.move.MoveUtil;
@@ -91,13 +93,14 @@ public abstract class ClientPlayerEntityMixin {
     @ModifyExpressionValue(method = {"sendPosition", "tick"}, at = @At(value = "INVOKE", target = "Lnet/minecraft/client/player/LocalPlayer;getYRot()F"), require = 0)
     private float attrium$packetYaw(float original) {
         LocalPlayer player = (LocalPlayer) (Object) this;
+        boolean pearlLocked = AutoPearlCatch.hasLockedPacketRotation();
         AngleConnection controller = AngleConnection.INSTANCE;
-        if (!controller.shouldApplyPacketRotation()) {
+        if (!pearlLocked && !controller.shouldApplyPacketRotation()) {
             attrium$syncBodyYawCache(player, original);
             return original;
         }
 
-        float yaw = controller.getPacketYaw();
+        float yaw = pearlLocked ? AutoPearlCatch.getLockedPacketYaw() : controller.getPacketYaw();
         float bodyYaw = MoveUtil.calculateBodyYaw(
                 yaw,
                 attrium$prevBodyYaw,
@@ -124,16 +127,20 @@ public abstract class ClientPlayerEntityMixin {
 
     @ModifyExpressionValue(method = {"sendPosition", "tick"}, at = @At(value = "INVOKE", target = "Lnet/minecraft/client/player/LocalPlayer;getXRot()F"), require = 0)
     private float attrium$packetPitch(float original) {
+        if (AutoPearlCatch.hasLockedPacketRotation()) {
+            return AutoPearlCatch.getLockedPacketPitch();
+        }
         AngleConnection controller = AngleConnection.INSTANCE;
         return controller.shouldApplyPacketRotation() ? controller.getPacketPitch() : original;
     }
 
     @Inject(method = "sendPosition", at = @At("TAIL"))
     private void attrium$ensureSilentRotationPacket(CallbackInfo ci) {
+        boolean pearlLocked = AutoPearlCatch.hasLockedPacketRotation();
         AngleConnection controller = AngleConnection.INSTANCE;
         AuraModule aura = AuraModule.getInstance();
         boolean queuedAuraAttack = aura != null && aura.hasQueuedAttack();
-        if (!controller.shouldApplyPacketRotation()) {
+        if (!pearlLocked && !controller.shouldApplyPacketRotation()) {
             if (queuedAuraAttack) {
                 aura.flushQueuedAttack();
             }
@@ -141,9 +148,9 @@ public abstract class ClientPlayerEntityMixin {
         }
 
         LocalPlayer player = (LocalPlayer) (Object) this;
-        float yaw = controller.getPacketYaw();
-        float pitch = controller.getPacketPitch();
-        boolean rotationChanged = Math.abs(yaw - yRotLast) > 1.0E-3F || Math.abs(pitch - xRotLast) > 1.0E-3F;
+        float yaw = pearlLocked ? AutoPearlCatch.getLockedPacketYaw() : controller.getPacketYaw();
+        float pitch = pearlLocked ? AutoPearlCatch.getLockedPacketPitch() : controller.getPacketPitch();
+        boolean rotationChanged = Math.abs(Mth.wrapDegrees(yaw - yRotLast)) > 1.0E-3F || Math.abs(pitch - xRotLast) > 1.0E-3F;
         if (rotationChanged) {
             connection.send(new ServerboundMovePlayerPacket.Rot(
                     yaw,

@@ -12,6 +12,7 @@ import attrium.ru.api.module.impl.misc.ElytraHelper;
 import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import attrium.ru.manager.FriendManager;
 import attrium.ru.utils.repository.friend.FriendUtils;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -90,12 +91,10 @@ public class AutoCrystal extends Module { /* attrium-ac-step6-ms-engine */
             8.0D, 3.0D, 16.0D, 0.5D));
     private final BooleanSetting targetMobsSetting = register(new BooleanSetting(
             "Target Mobs", "Count nearby mobs as valid enemies in addition to players.", false));
-    private final NumberSetting placeDelayMsSetting = register(new NumberSetting(
-            "Place Delay (ms)", "Base milliseconds between crystal placements.", 50.0D, 0.0D, 500.0D, 5.0D));
-    private final NumberSetting breakDelayMsSetting = register(new NumberSetting(
-            "Break Delay (ms)", "Base milliseconds between crystal detonations.", 50.0D, 0.0D, 500.0D, 5.0D));
-    private final NumberSetting delayRandomMsSetting = register(new NumberSetting(
-            "Delay Random (ms)", "Extra randomized jitter milliseconds (0-N).", 35.0D, 0.0D, 250.0D, 5.0D));
+    private final RangeSetting placeDelayMsSetting = register(new RangeSetting(
+            "Place Delay (ms)", "Randomized millisecond range between crystal placements.", 50.0D, 85.0D, 0.0D, 500.0D, 5.0D, "ms"));
+    private final RangeSetting breakDelayMsSetting = register(new RangeSetting(
+            "Break Delay (ms)", "Randomized millisecond range between crystal detonations.", 50.0D, 85.0D, 0.0D, 500.0D, 5.0D, "ms"));
     private final NumberSetting rangeSetting = register(new NumberSetting(
             "Range", "Maximum crystal place/break reach.", 4.5D, 2.5D, 6.0D, 0.1D));
 
@@ -589,7 +588,7 @@ public class AutoCrystal extends Module { /* attrium-ac-step6-ms-engine */
             clearPendingAim();
             if (res != InteractionResult.PASS && res != InteractionResult.FAIL) {
                 mc.player.swing(crystalHand);
-                nextPlaceAllowedMs = nowMs + computeJitteredDelayMs(placeDelayMsSetting.getValue());
+                nextPlaceAllowedMs = nowMs + placeDelayMsSetting.sampleRandomMs();
                 state = State.BREAK_CRYSTAL;
                 return true;
             }
@@ -1090,7 +1089,7 @@ public class AutoCrystal extends Module { /* attrium-ac-step6-ms-engine */
         actionMgr.markInteractedThisTick();
         if (result != InteractionResult.PASS && result != InteractionResult.FAIL) {
             mc.player.swing(hand);
-            nextPlaceAllowedMs = nowMs + computeJitteredDelayMs(placeDelayMsSetting.getValue());
+            nextPlaceAllowedMs = nowMs + placeDelayMsSetting.sampleRandomMs();
             return true;
         }
         return false;
@@ -1174,7 +1173,7 @@ public class AutoCrystal extends Module { /* attrium-ac-step6-ms-engine */
         mc.gameMode.attack(mc.player, crystal);
         actionMgr.markInteractedThisTick();
         mc.player.swing(InteractionHand.MAIN_HAND);
-        nextBreakAllowedMs = nowMs + computeJitteredDelayMs(breakDelayMsSetting.getValue());
+        nextBreakAllowedMs = nowMs + breakDelayMsSetting.sampleRandomMs();
         pendingBreakCrystalId = -1;
         pendingBreakAimTick = -100L;
 
@@ -1385,14 +1384,7 @@ public class AutoCrystal extends Module { /* attrium-ac-step6-ms-engine */
         savedHotbarSlot = -1;
     }
 
-    protected long computeJitteredDelayMs(double baseMs) {
-        long base = Math.max(0L, Math.round(baseMs));
-        long jitterMax = Math.max(0L, Math.round(delayRandomMsSetting.getValue()));
-        if (jitterMax == 0L) {
-            return base;
-        }
-        return base + ThreadLocalRandom.current().nextLong(jitterMax + 1L);
-    }
+
 
     private final class CrystalHeadBobConstructor extends RotateConstructor {
         private CrystalHeadBobConstructor() {

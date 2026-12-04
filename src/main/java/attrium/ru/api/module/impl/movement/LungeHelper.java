@@ -9,6 +9,7 @@ import attrium.ru.api.module.impl.combat.MaceTarget;
 import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import attrium.ru.manager.Manager;
 import attrium.ru.mixin.accessor.CarriedItemSyncInvoker;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -78,22 +79,10 @@ public class LungeHelper extends Module {
             true
     ));
 
-    private final NumberSetting minRandomMs = register(new NumberSetting(
-            "Min Random (ms)",
-            "Minimum extra milliseconds (0 - 1000ms) to wait between repeated lunges",
-            50.0D,
-            0.0D,
-            1000.0D,
-            5.0D
-    ));
-
-    private final NumberSetting maxRandomMs = register(new NumberSetting(
-            "Max Random (ms)",
-            "Maximum extra milliseconds (0 - 1000ms) to wait between repeated lunges",
-            100.0D,
-            0.0D,
-            1000.0D,
-            5.0D
+    private final RangeSetting randomDelayMs = register(new RangeSetting(
+            "Random Delay (ms)",
+            "Randomized extra millisecond range (0 - 1000ms) between repeated lunges",
+            50.0D, 100.0D, 0.0D, 1000.0D, 5.0D, "ms"
     ));
 
     private final ModeSetting cooldownSlotSelector = register(new ModeSetting(
@@ -144,8 +133,7 @@ public class LungeHelper extends Module {
 
         this.savedLungeKeyCode.visibleWhen(() -> false);
         this.slotSelector.visibleWhen(this.swapBackToSelectedSlot::getValue);
-        this.minRandomMs.visibleWhen(this.randomization::getValue);
-        this.maxRandomMs.visibleWhen(this.randomization::getValue);
+        this.randomDelayMs.visibleWhen(this.randomization::getValue);
         this.keybindListener.visibleWhen(() -> false);
     }
 
@@ -501,14 +489,7 @@ public class LungeHelper extends Module {
     }
 
     private long computeRandomizedDelayMs() {
-        long a = Math.max(0L, Math.round(minRandomMs.getValue()));
-        long b = Math.max(0L, Math.round(maxRandomMs.getValue()));
-        long lo = Math.min(a, b);
-        long hi = Math.max(a, b);
-        if (hi <= 0L) {
-            return 0L;
-        }
-        return lo == hi ? lo : ThreadLocalRandom.current().nextLong(lo, hi + 1L);
+        return randomDelayMs.sampleRandomMs();
     }
 
     private int getSelectedReturnSlotIndex() {

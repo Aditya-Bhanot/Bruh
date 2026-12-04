@@ -8,6 +8,7 @@ import attrium.ru.api.module.ModuleCategory;
 import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -48,25 +49,15 @@ public class AutoTotem extends Module {
             "Offhand Key (F) 1-click SWAP (button 40) or 2-step Click & Move PICKUP",
             "Offhand Key (F)", "Offhand Key (F)", "Click & Move"
     ));
-    private final NumberSetting minReactionDelayMs = register(new NumberSetting(
-            "Min Reaction Delay (ms)",
-            "Minimum milliseconds before reacting to a totem pop or low-health trigger",
-            50.0D, 0.0D, 300.0D, 5.0D
+    private final RangeSetting reactionDelayMs = register(new RangeSetting(
+            "Reaction Delay (ms)",
+            "Randomized millisecond range before reacting to a totem pop or low-health trigger",
+            50.0D, 150.0D, 0.0D, 300.0D, 5.0D, "ms"
     ));
-    private final NumberSetting maxReactionDelayMs = register(new NumberSetting(
-            "Max Reaction Delay (ms)",
-            "Maximum milliseconds before reacting to a totem pop or low-health trigger",
-            150.0D, 0.0D, 300.0D, 5.0D
-    ));
-    private final NumberSetting minActionDelayMs = register(new NumberSetting(
-            "Min Action Delay (ms)",
-            "Minimum milliseconds between opening inventory, clicking totem, and closing",
-            50.0D, 0.0D, 250.0D, 5.0D
-    ));
-    private final NumberSetting maxActionDelayMs = register(new NumberSetting(
-            "Max Action Delay (ms)",
-            "Maximum milliseconds between opening inventory, clicking totem, and closing",
-            100.0D, 0.0D, 250.0D, 5.0D
+    private final RangeSetting actionDelayMs = register(new RangeSetting(
+            "Action Delay (ms)",
+            "Randomized millisecond range between opening inventory, clicking totem, and closing",
+            50.0D, 100.0D, 0.0D, 250.0D, 5.0D, "ms"
     ));
     private final NumberSetting healthThreshold = register(new NumberSetting(
             "Health Threshold",
@@ -185,7 +176,7 @@ public class AutoTotem extends Module {
                     return;
                 }
                 targetContainerSlot = slot;
-                actionReadyAtMs = nowMs + randomRangeMs(minReactionDelayMs.getValue(), maxReactionDelayMs.getValue());
+                actionReadyAtMs = nowMs + reactionDelayMs.sampleRandomMs();
                 state = STATE_REACTION_WAIT;
             }
             case STATE_REACTION_WAIT -> {
@@ -202,7 +193,7 @@ public class AutoTotem extends Module {
                     mc.setScreen(new InventoryScreen(mc.player));
                     openedScreenOurselves = true;
                 }
-                actionReadyAtMs = nowMs + Math.max(45L, randomRangeMs(minActionDelayMs.getValue(), maxActionDelayMs.getValue()));
+                actionReadyAtMs = nowMs + Math.max(45L, actionDelayMs.sampleRandomMs());
                 state = STATE_ACTION_WAIT;
             }
             case STATE_ACTION_WAIT -> {
@@ -229,7 +220,7 @@ public class AutoTotem extends Module {
                     attriumMarkTotemClick(mc.gameMode).handleInventoryMouseClick(
                             syncId, targetContainerSlot, 0, ClickType.PICKUP, mc.player
                     );
-                    actionReadyAtMs = nowMs + Math.max(50L, randomRangeMs(minActionDelayMs.getValue(), maxActionDelayMs.getValue()));
+                    actionReadyAtMs = nowMs + Math.max(50L, actionDelayMs.sampleRandomMs());
                     state = STATE_CLICK_SECOND_STEP;
                 }
             }
@@ -283,7 +274,7 @@ public class AutoTotem extends Module {
         int slotToSwap = getHoveredTotemContainerSlot(invScreen);
         if (slotToSwap == -1) {
             if (hoverReadyAtMs < 0L) {
-                hoverReadyAtMs = nowMs + randomRangeMs(minActionDelayMs.getValue(), maxActionDelayMs.getValue());
+                hoverReadyAtMs = nowMs + actionDelayMs.sampleRandomMs();
                 return;
             }
             if (nowMs < hoverReadyAtMs) {
@@ -307,7 +298,7 @@ public class AutoTotem extends Module {
                     syncId, slotToSwap, 0, ClickType.PICKUP, mc.player
             );
             hoverReadyAtMs = -1L;
-            actionReadyAtMs = nowMs + Math.max(50L, randomRangeMs(minActionDelayMs.getValue(), maxActionDelayMs.getValue()));
+            actionReadyAtMs = nowMs + Math.max(50L, actionDelayMs.sampleRandomMs());
             state = STATE_CLICK_SECOND_STEP;
         }
     }
@@ -328,7 +319,7 @@ public class AutoTotem extends Module {
                     return;
                 }
                 targetContainerSlot = slot;
-                actionReadyAtMs = nowMs + randomRangeMs(minReactionDelayMs.getValue(), maxReactionDelayMs.getValue());
+                actionReadyAtMs = nowMs + reactionDelayMs.sampleRandomMs();
                 state = STATE_REACTION_WAIT;
             }
             case STATE_REACTION_WAIT -> {
@@ -351,7 +342,7 @@ public class AutoTotem extends Module {
                     attriumMarkTotemClick(mc.gameMode).handleInventoryMouseClick(
                             syncId, targetContainerSlot, 0, ClickType.PICKUP, mc.player
                     );
-                    actionReadyAtMs = nowMs + Math.max(50L, randomRangeMs(minActionDelayMs.getValue(), maxActionDelayMs.getValue()));
+                    actionReadyAtMs = nowMs + Math.max(50L, actionDelayMs.sampleRandomMs());
                     state = STATE_CLICK_SECOND_STEP;
                 }
             }
@@ -374,7 +365,7 @@ public class AutoTotem extends Module {
     private void finishAndQueueClose(Minecraft mc, long nowMs) {
         popTriggered = false;
         if (Boolean.TRUE.equals(autoClose.getValue()) && mc.screen instanceof InventoryScreen) {
-            actionReadyAtMs = nowMs + Math.max(45L, randomRangeMs(minActionDelayMs.getValue(), maxActionDelayMs.getValue()));
+            actionReadyAtMs = nowMs + Math.max(45L, actionDelayMs.sampleRandomMs());
             state = STATE_CLOSE_WAIT;
         } else {
             returnCarriedStackSafely(mc);

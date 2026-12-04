@@ -4,6 +4,12 @@ import attrium.ru.api.events.annotation.SubscribeEvent;
 import attrium.ru.api.events.impl.TickEvent;
 import attrium.ru.api.module.Module;
 import attrium.ru.api.module.ModuleCategory;
+import attrium.ru.api.module.impl.combat.aura.Angle;
+import attrium.ru.api.module.impl.combat.aura.AngleConfig;
+import attrium.ru.api.module.impl.combat.aura.AngleConnection;
+import attrium.ru.api.module.impl.combat.aura.impl.LinearConstructor;
+import attrium.ru.api.module.impl.combat.aura.impl.RotateConstructor;
+import attrium.ru.api.module.impl.combat.aura.util.TaskPriority;
 import attrium.ru.api.module.impl.misc.ElytraHelper;
 import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
@@ -28,14 +34,10 @@ import java.lang.reflect.Method;
 import java.util.Locale;
 
 /**
- * Bind-Only 3D Kinematic AutoPearlCatch Action Macro (Minecraft 1.21.11 Official Mojang Mappings).
- *
- * - Bind-only like LungeHelper & ElytraHelper (no ON/OFF toggle; driven strictly by Manager START_CLIENT_TICK).
- * - Diagonal & straight-up exact discrete-tick solver (works at any angle from -90 deg to horizontal).
- * - High-Speed Lead: when moving fast (>= 0.35 b/t) and aiming near straight up, pitches the pearl ahead
- *   of straight up along your velocity vector so pearl drag never leaves it behind you.
- * - 2-Tick Aim-Then-Fire pipeline: selects slot + sends MovePlayerPacket on Tick N, fires useItem() on Tick N+1
- *   so Silent diagonal/high-speed catches stay 100% accurate on Paper/GrimAC with zero Post/BadPackets flags.
+ * Bind-Only 3D Kinematic AutoPearlCatch Action Macro (Minecraft 1.21.11, GrimAC BadPacketsJ & AimDuplicateLook Safe).
+ * - Tick N locks the exact GCD-snapped angle for sendPosition() (sets yRotLast/xRotLast).
+ * - Tick N+1 fires useItem() at that EXACT same angle so UseItem == PosRot == Tick N rotation (zero BadPacketsJ)
+ *   and sendPosition() sees delta == 0 (sends Pos only, zero AimDuplicateLook while moving).
  */
 public class AutoPearlCatch extends Module {
 
@@ -51,15 +53,22 @@ public class AutoPearlCatch extends Module {
     private static final double PEARL_GRAVITY = 0.03D;
     private static final double HIGH_SPEED_LEAD_MIN_HORIZ = 0.35D;
     private static final float STRAIGHT_UP_PITCH_THRESHOLD = -72.0F;
+    private static final float MAX_SAFE_PITCH = 89.5F;
     private static final ItemStack PEARL_PROBE = new ItemStack(Items.ENDER_PEARL);
 
     private static AutoPearlCatch instance;
     private static volatile int syncedGuiBoundKey = -1;
     private static volatile boolean callbackPressLatched = false;
+    private static volatile boolean lockedPacketRotationActive = false;
+    private static volatile float lockedPacketYaw = 0.0F;
+    private static volatile float lockedPacketPitch = 0.0F;
 
     private static boolean reflectionInitialized = false;
     private static Method moduleKeyGetterMethod = null;
     private static Field moduleKeyField = null;
+
+    private final RotateConstructor moveFixConstructor = new LinearConstructor();
+    private final AngleConfig moveFixAngleConfig = new AngleConfig(moveFixConstructor, true, true);
 
     private final ModeSetting catchItem = register(new ModeSetting(
             "Catch Item",
@@ -103,7 +112,7 @@ public class AutoPearlCatch extends Module {
     ));
     private final ModeSetting rotationMode = register(new ModeSetting(
             "Rotation Mode",
-            "Silent (server-synced RotationManager with GCD + MoveFix) or Legit (turns camera)",
+            "Silent (server-synced atomic rotation with MoveFix) or Legit (turns camera)",
             "Silent", "Silent", "Legit"
     ));
     private final BooleanSetting autoRevert = register(new BooleanSetting(
@@ -117,7 +126,6 @@ public class AutoPearlCatch extends Module {
             -1.0D, -200.0D, 400.0D, 1.0D
     ));
 
-    // State machine fields (zero per-tick allocations)
     private int state = STATE_IDLE;
     private int waitTicks = 0;
     private int revertTicks = 0;
@@ -134,12 +142,10 @@ public class AutoPearlCatch extends Module {
     private int lastProcessedStartTickId = -1;
     private boolean holdingSilentRotation = false;
 
-    // Led pearl launch angles (used when High-Speed Lead adjusts straight-up pitch)
     private boolean customPearlAngleActive = false;
     private float targetPearlYaw = 0.0F;
-    private float targetPearlPitch = -90.0F;
+    private float targetPearlPitch = -89.5F;
 
-    // Exact discrete-tick pearl state
     private double simPearlX = 0.0D;
     private double simPearlY = 0.0D;
     private double simPearlZ = 0.0D;
@@ -147,7 +153,6 @@ public class AutoPearlCatch extends Module {
     private double simPearlVy = 0.0D;
     private double simPearlVz = 0.0D;
 
-    // Solved catch aim angles + error metrics
     private float solvedYaw = 0.0F;
     private float solvedPitch = 0.0F;
     private double lastSolvedMissDist = Double.MAX_VALUE;
@@ -169,6 +174,18 @@ public class AutoPearlCatch extends Module {
             instance = new AutoPearlCatch();
         }
         return instance;
+    }
+
+    public static boolean hasLockedPacketRotation() {
+        return lockedPacketRotationActive;
+    }
+
+    public static float getLockedPacketYaw() {
+        return lockedPacketYaw;
+    }
+
+    public static float getLockedPacketPitch() {
+        return lockedPacketPitch;
     }
 
     public static boolean isMacroBusy() {
@@ -208,7 +225,6 @@ public class AutoPearlCatch extends Module {
         if (guiBoundKey != -1 && guiBoundKey != 0 && guiBoundKey != GLFW.GLFW_KEY_UNKNOWN) {
             syncedGuiBoundKey = guiBoundKey;
         }
-        // Strictly reject out-of-phase calls (prevents GrimAC Post flags)
         if (!Manager.isInStartClientTick()) {
             return;
         }
@@ -239,7 +255,6 @@ public class AutoPearlCatch extends Module {
 
     @SubscribeEvent
     public void onTick(TickEvent.Pre event) {
-        // Driven exclusively via Manager.java START_CLIENT_TICK -> tickMacroGlobal()
     }
 
     private void processClientTick(Minecraft mc) {
@@ -288,7 +303,6 @@ public class AutoPearlCatch extends Module {
             queuedMacroAtMs = nowMs;
         }
 
-        // Advance simulated pearl exactly 1 tick using vanilla 1.21.11 discrete order
         if (state == STATE_WAIT_BEFORE_AIM || state == STATE_AIM_CATCH || state == STATE_FIRE_CATCH) {
             simPearlX += simPearlVx;
             simPearlY += simPearlVy;
@@ -329,24 +343,23 @@ public class AutoPearlCatch extends Module {
                 return;
             }
 
+            // Ensure RotationManager cannot overwrite outgoing MovePlayerPacket during our sequence
+            RotationManager.getInstance().forceReleaseSpoofing();
+
             previousSlot = mc.player.getInventory().getSelectedSlot();
             activeCatchSlot = catchSlot;
             activeCatchIsWindCharge = mc.player.getInventory().getItem(catchSlot).is(Items.WIND_CHARGE);
             isManualCatchSequence = false;
 
-            // Compute High-Speed Pearl Lead if moving fast and aiming near straight up (-72..-90 deg)
             computePearlLaunchAngles(mc);
 
-            // Tick 0: Select pearl slot (vanilla gameMode.tick() sends C09) & deliver led angle via sendPosition()
+            // Tick 0: Select pearl slot & lock exact launch angle so Tick 0's sendPosition() sets yRotLast/xRotLast
             selectSlotVanilla(mc, pearlSlot);
-            if (customPearlAngleActive) {
-                applyAngle(mc, targetPearlYaw, targetPearlPitch);
-            }
+            applyAngle(mc, targetPearlYaw, targetPearlPitch);
             state = STATE_THROW_PEARL;
             return;
         }
 
-        // Optional: catch manually right-click-thrown pearls (zero scanning unless pearl cooldown is active)
         if (!Boolean.TRUE.equals(catchManualThrows.getValue())) {
             return;
         }
@@ -360,6 +373,7 @@ public class AutoPearlCatch extends Module {
 
         ThrownEnderpearl pearl = findOwnedRecentPearl(mc, 6.0D, 5);
         if (pearl != null && pearl.getId() != lastCaughtPearlEntityId) {
+            RotationManager.getInstance().forceReleaseSpoofing();
             previousSlot = mc.player.getInventory().getSelectedSlot();
             activeCatchSlot = catchSlot;
             activeCatchIsWindCharge = mc.player.getInventory().getItem(catchSlot).is(Items.WIND_CHARGE);
@@ -367,19 +381,13 @@ public class AutoPearlCatch extends Module {
             lastCaughtPearlEntityId = pearl.getId();
             isManualCatchSequence = true;
             captureManualPearlWithPing(mc, pearl);
-            // Aim on this tick if safe, fire on next tick
             handleAimCatch(mc, actionMgr);
         }
     }
 
-    /**
-     * When moving fast (>= 0.35 b/t) and aiming near straight up (pitch <= -72 deg),
-     * pitches the pearl ahead of straight up along your horizontal movement vector
-     * so pearl air drag doesn't leave it behind you. Diagonal throws (> -72 deg) stay untouched.
-     */
     private void computePearlLaunchAngles(Minecraft mc) {
         float curYaw = mc.player.getYRot();
-        float curPitch = mc.player.getXRot();
+        float curPitch = Mth.clamp(mc.player.getXRot(), -MAX_SAFE_PITCH, MAX_SAFE_PITCH);
         customPearlAngleActive = false;
         targetPearlYaw = curYaw;
         targetPearlPitch = curPitch;
@@ -397,8 +405,6 @@ public class AutoPearlCatch extends Module {
             return;
         }
 
-        // Only pitch ahead when catch projectile inherits velocity (Vanilla WC or Snowball/Egg);
-        // in Static non-inheriting WC mode, pitching ahead would push pearl faster than 1.5 b/t horizontally.
         boolean staticWcOnly = "Static".equalsIgnoreCase(wcPhysics.getValue()) && activeCatchIsWindCharge
                 && findHotbarItem(mc, Items.SNOWBALL) < 0 && findHotbarItem(mc, Items.EGG) < 0;
         if (staticWcOnly) {
@@ -421,19 +427,10 @@ public class AutoPearlCatch extends Module {
             return;
         }
 
-        // Server already received pearl slot (C09) + led rotation on Tick 0!
-        float launchYaw = customPearlAngleActive ? targetPearlYaw : mc.player.getYRot();
-        float launchPitch = customPearlAngleActive ? targetPearlPitch : mc.player.getXRot();
-
-        if (customPearlAngleActive) {
-            applyAngle(mc, launchYaw, launchPitch);
-            fireUseItemAtAngle(mc, launchYaw, launchPitch);
-        } else {
-            mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
-            mc.player.swing(InteractionHand.MAIN_HAND);
-        attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.getInstance().markInteractedThisTick();
-        attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.getInstance().claimRotationThisTick(attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.PRIO_PEARL_CATCH);
-        }
+        // Fire at the EXACT angle already sent by Tick 0's sendPosition() (zero BadPacketsJ, zero AimDuplicateLook)
+        float launchYaw = targetPearlYaw;
+        float launchPitch = targetPearlPitch;
+        fireUseItemAtAngle(mc, launchYaw, launchPitch);
 
         float yawRad = launchYaw * Mth.DEG_TO_RAD;
         float pitchRad = launchPitch * Mth.DEG_TO_RAD;
@@ -456,12 +453,12 @@ public class AutoPearlCatch extends Module {
         customPearlAngleActive = false;
 
         int totalDelay = Math.max(2, fireDelay.getValue().intValue());
-        // Aim happens 1 tick before Fire: e.g. totalDelay=2 -> Aim on Tick +1, Fire on Tick +2
         waitTicks = Math.max(0, totalDelay - 2);
         state = (waitTicks > 0) ? STATE_WAIT_BEFORE_AIM : STATE_AIM_CATCH;
     }
 
     private void handleWaitBeforeAim(Minecraft mc, MaceTarget.ActionManager actionMgr) {
+        releaseRotation();
         waitTicks--;
         if (waitTicks <= 0) {
             state = STATE_AIM_CATCH;
@@ -473,7 +470,7 @@ public class AutoPearlCatch extends Module {
             return;
         }
 
-        // Solve 1 tick ahead so Tick N's sendPosition() delivers the exact angle for Tick N+1's fire!
+        // Solve 1 tick ahead so Tick N's sendPosition() delivers the exact angle for Tick N+1's fire
         if (!chooseBestCatchSlotAndSolve(mc, true)) {
             finishOrAbort(mc, actionMgr);
             return;
@@ -489,11 +486,8 @@ public class AutoPearlCatch extends Module {
             return;
         }
 
-        // Fine-tune solved angle on the exact fire tick (usually < 1 deg delta from Tick N's prediction)
-        if (solveExactDiscreteIntercept(mc, false, activeCatchIsWindCharge)) {
-            applyAngle(mc, solvedYaw, solvedPitch);
-        }
-
+        // Keep the EXACT (solvedYaw, solvedPitch) already sent on Tick N so sendPosition() does not
+        // send a duplicate PosRot/Rot after aiStep() moves the player (eliminates AimDuplicateLook & BadPacketsJ).
         fireUseItemAtAngle(mc, solvedYaw, solvedPitch);
         revertTicks = 1;
         state = STATE_REVERT;
@@ -521,10 +515,6 @@ public class AutoPearlCatch extends Module {
         resetState();
     }
 
-    /**
-     * Evaluates available catch projectiles and chooses the one with the smallest verified
-     * discrete-tick closest-approach miss distance.
-     */
     private boolean chooseBestCatchSlotAndSolve(Minecraft mc, boolean predictOneTickAhead) {
         String mode = catchItem.getValue();
         int wcSlot = findHotbarItem(mc, Items.WIND_CHARGE);
@@ -571,12 +561,6 @@ public class AutoPearlCatch extends Module {
         return false;
     }
 
-    /**
-     * Exact Discrete-Tick 3D Intercept Solver (zero heap allocations):
-     * - Works for ANY diagonal angle, straight-up (-90 deg), and high-speed / Elytra flight.
-     * - Uses exact discrete geometric drag sum S(k) = (1 - 0.99^k)/0.01 matching Minecraft's per-tick loop.
-     * - Verifies actual swept-segment closest approach between pearl and catch projectile.
-     */
     private boolean solveExactDiscreteIntercept(Minecraft mc, boolean predictOneTickAhead, boolean isWindCharge) {
         Vec3 vel = mc.player.getDeltaMovement();
         boolean comp3D = Boolean.TRUE.equals(elytraCompensation.getValue());
@@ -584,7 +568,6 @@ public class AutoPearlCatch extends Module {
         double rawPy = (!mc.player.onGround() && (comp3D || mc.player.isFallFlying())) ? vel.y : 0.0D;
         double rawPz = vel.z;
 
-        // Predict player position & velocity 1 tick ahead when pre-aiming on Tick N for Tick N+1 fire
         double eyeX = mc.player.getX();
         double eyeY = mc.player.getEyeY() - (isWindCharge ? 0.0D : 0.1D);
         double eyeZ = mc.player.getZ();
@@ -637,7 +620,6 @@ public class AutoPearlCatch extends Module {
         double curPx = startPx, curPy = startPy, curPz = startPz;
         double curPvx = startPvx, curPvy = startPvy, curPvz = startPvz;
 
-        // Track exact discrete sums for Snowball/Egg drag and gravity drop
         double dragPow = 1.0D;
         double discreteDragSum = 0.0D;
         double discreteGravSum = 0.0D;
@@ -656,7 +638,6 @@ public class AutoPearlCatch extends Module {
             double prevDragSum = discreteDragSum;
             double prevGravSum = discreteGravSum;
             discreteDragSum += dragPow;
-            // Gravity applied after tick k affects ticks k+1..n
             if (tick >= 2) {
                 discreteGravSum += PEARL_GRAVITY * prevDragSum;
             }
@@ -695,10 +676,8 @@ public class AutoPearlCatch extends Module {
                     continue;
                 }
 
-                // Approximate spatial miss at time t from speed mismatch (|speed - 1.5| * t)
                 double speedErr = Math.abs(speed - PROJECTILE_SPEED);
                 double approxMiss = speedErr * t;
-                // Prefer earliest tight intercept (small tie-breaker on t)
                 double score = approxMiss + (t * 0.002D);
                 if (score < bestScore) {
                     bestScore = score;
@@ -723,16 +702,15 @@ public class AutoPearlCatch extends Module {
             return false;
         }
 
-        // Fixed straight-up handling: never abort when horizDist ~ 0 (pitch = -90 deg)!
         double horizDist = Math.sqrt(bestReqVx * bestReqVx + bestReqVz * bestReqVz);
         float rawYaw;
         float rawPitch;
         if (horizDist < 1.0E-5D) {
             rawYaw = mc.player.getYRot();
-            rawPitch = bestReqVy >= 0.0D ? -89.9F : 89.9F;
+            rawPitch = bestReqVy >= 0.0D ? -MAX_SAFE_PITCH : MAX_SAFE_PITCH;
         } else {
             rawYaw = (float) Math.toDegrees(Math.atan2(bestReqVz, bestReqVx)) - 90.0F;
-            rawPitch = Mth.clamp((float) -Math.toDegrees(Math.atan2(bestReqVy, horizDist)), -89.9F, 89.9F);
+            rawPitch = Mth.clamp((float) -Math.toDegrees(Math.atan2(bestReqVy, horizDist)), -MAX_SAFE_PITCH, MAX_SAFE_PITCH);
         }
 
         if (Float.isNaN(rawYaw) || Float.isNaN(rawPitch) || Float.isInfinite(rawYaw) || Float.isInfinite(rawPitch)) {
@@ -758,39 +736,49 @@ public class AutoPearlCatch extends Module {
             dYaw = Math.round(dYaw / gcd) * gcd;
             dPitch = Math.round(dPitch / gcd) * gcd;
         }
-        return new float[]{curYaw + dYaw, Mth.clamp(curPitch + dPitch, -89.9F, 89.9F)};
+        return new float[]{curYaw + dYaw, Mth.clamp(curPitch + dPitch, -MAX_SAFE_PITCH, MAX_SAFE_PITCH)};
     }
 
     private void applyAngle(Minecraft mc, float yaw, float pitch) {
+        float clampedPitch = Mth.clamp(pitch, -MAX_SAFE_PITCH, MAX_SAFE_PITCH);
+        lockedPacketYaw = yaw;
+        lockedPacketPitch = clampedPitch;
+        lockedPacketRotationActive = true;
+
         if ("Silent".equalsIgnoreCase(rotationMode.getValue())) {
-            RotationManager.getInstance().submitRotationRequest(
-                    RotationManager.RotationPriority.AUTO_CRYSTAL,
-                    yaw,
-                    pitch,
-                    1.0F,
-                    false,
-                    true,
-                    null,
+            // Route MoveFix through AngleConnection only (never through RotationManager's packet mutator)
+            Angle silentAngle = new Angle(yaw, clampedPitch);
+            AngleConnection.INSTANCE.rotateTo(
+                    new Angle.VecRotation(silentAngle, silentAngle.toVector()),
+                    mc.player,
+                    2,
+                    moveFixAngleConfig,
+                    TaskPriority.HIGH_IMPORTANCE_1,
                     this
             );
             holdingSilentRotation = true;
         } else {
             mc.player.setYRot(yaw);
-            mc.player.setXRot(pitch);
+            mc.player.setXRot(clampedPitch);
         }
     }
 
     private void fireUseItemAtAngle(Minecraft mc, float yaw, float pitch) {
         boolean silent = "Silent".equalsIgnoreCase(rotationMode.getValue());
+        float clampedPitch = Mth.clamp(pitch, -MAX_SAFE_PITCH, MAX_SAFE_PITCH);
+        lockedPacketYaw = yaw;
+        lockedPacketPitch = clampedPitch;
+        lockedPacketRotationActive = true;
+
         float prevYaw = mc.player.getYRot();
         float prevPitch = mc.player.getXRot();
         mc.player.setYRot(yaw);
-        mc.player.setXRot(pitch);
+        mc.player.setXRot(clampedPitch);
         try {
             mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
             mc.player.swing(InteractionHand.MAIN_HAND);
-        attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.getInstance().markInteractedThisTick();
-        attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.getInstance().claimRotationThisTick(attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.PRIO_PEARL_CATCH);
+            MaceTarget.ActionManager.getInstance().markInteractedThisTick();
+            MaceTarget.ActionManager.getInstance().claimRotationThisTick(MaceTarget.ActionManager.PRIO_PEARL_CATCH);
         } finally {
             if (silent) {
                 mc.player.setYRot(prevYaw);
@@ -800,16 +788,16 @@ public class AutoPearlCatch extends Module {
     }
 
     private void releaseRotation() {
+        lockedPacketRotationActive = false;
         if (holdingSilentRotation) {
-            RotationManager.getInstance().forceReleaseSpoofing();
+            try {
+                AngleConnection.INSTANCE.startReturning();
+            } catch (Throwable ignored) {
+            }
             holdingSilentRotation = false;
         }
     }
 
-    /**
-     * Used ONLY for manually thrown pearls (where the client learns of the pearl after download latency
-     * and the catch throw takes upload latency -> total RTT fast-forward).
-     */
     private void captureManualPearlWithPing(Minecraft mc, ThrownEnderpearl pearl) {
         simPearlX = pearl.getX();
         simPearlY = pearl.getY();
@@ -903,9 +891,6 @@ public class AutoPearlCatch extends Module {
         return -1;
     }
 
-    /**
-     * Vanilla slot switch inside START_CLIENT_TICK: MultiPlayerGameMode.tick() sends C09 in exact vanilla order.
-     */
     private void selectSlotVanilla(Minecraft mc, int targetSlot) {
         if (mc == null || mc.player == null || targetSlot < 0 || targetSlot >= 9) {
             return;

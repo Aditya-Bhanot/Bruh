@@ -15,7 +15,9 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Avatar;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.core.Holder;
@@ -67,6 +69,7 @@ import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.MultiModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import attrium.ru.utils.inventory.lookup.InventoryUtils;
 import attrium.ru.utils.render.Render3D;
 import attrium.ru.utils.repository.friend.FriendUtils;
@@ -1155,6 +1158,8 @@ public class MaceTarget extends Module {
             "Aim Range", "Maximum range to acquire and track targets.", 12.0D, 1.0D, 20.0D, 0.1D));
     private final NumberSetting maceFov = register(new NumberSetting(
             "Mace FOV", "Field of view cone in degrees for target acquisition.", 120.0D, 1.0D, 360.0D, 1.0D));
+    private final NumberSetting targetSwitchDelayMs = register(new NumberSetting(
+            "Target Switch Delay (ms)", "Minimum milliseconds to stay locked on a valid target before switching to another nearby enemy.", 400.0D, 0.0D, 1500.0D, 25.0D));
     private final NumberSetting aimInAir = register(new NumberSetting(
             "Aim In Air", "Minimum fall distance required before airborne aiming begins.", 1.5D, 0.0D, 10.0D, 0.1D));
 
@@ -1162,12 +1167,10 @@ public class MaceTarget extends Module {
             "Auto Switch", "Automatically switch hotbar slot to the dynamically cached mace.", true));
     private final BooleanSetting swapBack = register(new BooleanSetting(
             "Swap Back", "Restore previous weapon slot after attacking.", true));
-    private final NumberSetting swapBackMinMs = register(new NumberSetting(
-            "SwapBack Min (ms)", "Minimum randomized delay in milliseconds before swapping back to your previous slot.", 50.0D, 0.0D, 500.0D, 5.0D));
-    private final NumberSetting swapBackMaxMs = register(new NumberSetting(
-            "SwapBack Max (ms)", "Maximum randomized delay in milliseconds before swapping back to your previous slot.", 120.0D, 0.0D, 500.0D, 5.0D));
+    private final RangeSetting swapBackDelayMs = register(new RangeSetting(
+            "SwapBack (ms)", "Randomized millisecond range before swapping back to your previous slot.", 50.0D, 120.0D, 0.0D, 500.0D, 5.0D, "ms"));
     private final BooleanSetting breachSwap = register(new BooleanSetting(
-            "Breach Swap", "Automatically swaps to a Breach-enchanted Mace on hits under 3 blocks (including ground/jump hits) and swaps back with randomized timing.", true));
+            "Breach Swap", "Swaps to a Breach-enchanted Mace on normal ground hits and jump-crits only (never while falling for a mace smash), with randomized swap-back timing.", true));
 
     private final ModeSetting aimMode = register(new ModeSetting(
             "Aim Mode", "Tracking algorithm: Legit (PD + 20% deadzone), Strict (instant center lock), or Silent.", "Legit", "Legit", "Strict", "Silent"));
@@ -1204,8 +1207,16 @@ public class MaceTarget extends Module {
             true));
     private final BooleanSetting spearTwoPop = register(new BooleanSetting(
             "Spear 2-Pop",
-            "Dynamic velocity-scaled Spear -> Mace follow-up (health-independent, high-ping ground drop support, GrimAC-safe).",
+            "Attribute-swap Double Pop: as soon as Spear hits, swaps to Density Mace and triggers a legit vanilla attack click using Spear reach (server validates).",
             false));
+    private final BooleanSetting spearElytraMaceBeta = register(new BooleanSetting(
+            "Spear Elytra Mace (Beta)",
+            "Beta Elytra dive combo: switches to Spear for an opening hit, cancels glide, then smashes with Mace on a configurable cooldown in seconds.",
+            false));
+    private final NumberSetting spearElytraCooldownSec = register(new NumberSetting(
+            "Spear Elytra CD (s)",
+            "Cooldown in seconds between Spear Elytra Mace (Beta) combos.",
+            3.0D, 0.0D, 30.0D, 0.1D));
 
     private final NumberSetting savedToggleKeyCode = register(new NumberSetting(
             "_amToggleKeyCode",
@@ -1219,6 +1230,7 @@ public class MaceTarget extends Module {
         IDLE,
         STEP_1_AXE_STUN_ATTACK,
         STEP_2_SELECT_MACE_AFTER_STUN,
+        STEP_SPEAR_ELYTRA_UNEQUIP,
         STEP_SPEAR_2POP_WAIT_MACE,
         STEP_1_MACE_SMASH_ATTACK,
         STEP_2_SWAPBACK_RESTORE
@@ -1229,6 +1241,7 @@ public class MaceTarget extends Module {
     private final SilentPdRotateConstructor silentRotateConstructor = new SilentPdRotateConstructor();
 
     private LivingEntity target;
+    private long targetLockedAtMs = 0L;
     private SmashSequenceState smashState = SmashSequenceState.IDLE;
     private int stateCommittedTick = -100;
     private int savedHotbarSlot = -1;
@@ -1251,6 +1264,9 @@ public class MaceTarget extends Module {
     private int cachedBreachEnchantSlot = -1;
     private int cachedDensityWindMaceSlot = -1;
     private int cachedAxeSlot = -1;
+    private int cachedSpearSlot = -1;
+    private long nextSpearElytraMaceAllowedMs = 0L;
+    private boolean spearElytraComboActive = false;
     private int lastInventoryScanTick = -100;
 
     private static volatile boolean betaManualAimLocked = false;
@@ -1301,8 +1317,8 @@ public class MaceTarget extends Module {
         super("AutoMace", "Switches to Mace mid-fall for high-damage smash hits", ModuleCategory.COMBAT);
         instance = this;
         savedToggleKeyCode.visibleWhen(() -> false);
-        swapBackMinMs.visibleWhen(() -> swapBack.getValue() || breachSwap.getValue());
-        swapBackMaxMs.visibleWhen(() -> swapBack.getValue() || breachSwap.getValue());
+        spearElytraCooldownSec.visibleWhen(spearElytraMaceBeta::getValue);
+        swapBackDelayMs.visibleWhen(() -> swapBack.getValue() || breachSwap.getValue());
         bindToggleKey.visibleWhen(() -> {
             pollToggleBindCapture();
             return true;
@@ -1355,7 +1371,7 @@ public class MaceTarget extends Module {
                     return;
                 }
                 // High-ping landing Spear 2-Pop: catch a Spear hit registering right as the player touches down
-                if (spearTwoPop.getValue()
+                if ((spearTwoPop.getValue() || (spearElytraMaceBeta.getValue() && (isSpearElytraMaceReady(client) || spearElytraComboActive)))
                         && smashState == SmashSequenceState.IDLE
                         && groundedAfterDiveTicks <= spearGroundGrace
                         && isSpearStack(client.player.getMainHandItem())
@@ -1367,6 +1383,10 @@ public class MaceTarget extends Module {
                         double gDist = getPrecisionDistanceToTarget(client, target);
                         boolean hitOnLanding = detectSpearHitOnTarget(client, target, gDist);
                         if (hitOnLanding && cooldownTimer.finished(cooldownMs.getValue())) {
+                            if (spearElytraMaceBeta.getValue() && !spearElytraComboActive) {
+                                spearElytraComboActive = true;
+                                startSpearElytraMaceCooldown();
+                            }
                             boolean needsSep = client.player.isUsingItem();
                             beginSpearTwoPopMaceFollowup(client, target, needsSep);
                             return;
@@ -1403,6 +1423,7 @@ public class MaceTarget extends Module {
                 postUnequipSmashEndTick = -100;
                 lastActiveGlideDiveTick = -100;
                 spearTwoPopPeakFallDist = 0.0D;
+                spearElytraComboActive = false;
                 CombatStateManager.releaseMaceSmashLock();
                 releaseCameraAndClearTargetLock();
                 return;
@@ -1438,6 +1459,41 @@ public class MaceTarget extends Module {
 
             double distToTarget = getPrecisionDistanceToTarget(client, target);
             if (isWearingElytra(client)) {
+                if (client.player.isFallFlying()
+                        && isSpearElytraMaceReady(client)
+                        && !spearElytraComboActive
+                        && !ActionManager.getInstance().isSwapInProgress()
+                        && isGlidingTowardTarget(client, target)) {
+                    int spearSlot = resolveSpearSlot(client);
+                    if (spearSlot >= 0 && spearSlot <= 8 && distToTarget <= 7.5D) {
+                        int curSlot = client.player.getInventory().getSelectedSlot();
+                        if (curSlot != spearSlot && ActionManager.getInstance().canMutateHotbarSlotThisTick()) {
+                            if (savedHotbarSlot == -1) {
+                                savedHotbarSlot = curSlot;
+                            }
+                            selectHotbarSlotLegit(client, spearSlot);
+                        } else if (curSlot == spearSlot
+                                && distToTarget >= 1.8D && distToTarget <= 4.25D
+                                && cooldownTimer.finished(cooldownMs.getValue())) {
+                            updateBetaEnemyVelocityOncePerTick(client, target);
+                            boolean opened = detectSpearHitOnTarget(client, target, distToTarget)
+                                    || (!client.player.isUsingItem() && tryFireSpearJabOpeningHit(client, target, true));
+                            if (opened) {
+                                spearElytraComboActive = true;
+                                startSpearElytraMaceCooldown();
+                                spearTwoPopPeakFallDist = Math.max(getEffectiveFallDistance(client), lastAirbornePeakFallDist);
+                                CombatStateManager.acquireMaceSmashLock();
+                                int curTick = ActionManager.getInstance().getClientTick();
+                                lastActiveGlideDiveTick = curTick;
+                                postUnequipSmashEndTick = Math.max(postUnequipSmashEndTick, curTick + 25);
+                                stateCommittedTick = curTick;
+                                stateTickTimer.reset();
+                                smashState = SmashSequenceState.STEP_SPEAR_ELYTRA_UNEQUIP;
+                                return;
+                            }
+                        }
+                    }
+                }
                 ElytraTarget autoElytra = ElytraTarget.getInstance();
                 if (autoElytra != null && autoElytra.isEnabled()) {
                     autoElytra.syncTargetAndVelocity(target);
@@ -1474,10 +1530,17 @@ public class MaceTarget extends Module {
                 }
             }
 
-            if (spearTwoPop.getValue() && isSpearStack(client.player.getMainHandItem())) {
+            boolean betaSpearDiveEnabled = spearElytraMaceBeta.getValue()
+                    && isInElytraOrRocketDive(client)
+                    && (isSpearElytraMaceReady(client) || spearElytraComboActive);
+            if ((spearTwoPop.getValue() || betaSpearDiveEnabled) && isSpearStack(client.player.getMainHandItem())) {
                 updateBetaEnemyVelocityOncePerTick(client, target);
                 boolean spearHitLanded = detectSpearHitOnTarget(client, target, distToTarget);
                 if (spearHitLanded && isFallingForSmash(client) && cooldownTimer.finished(cooldownMs.getValue())) {
+                    if (betaSpearDiveEnabled && !spearElytraComboActive) {
+                        spearElytraComboActive = true;
+                        startSpearElytraMaceCooldown();
+                    }
                     // Enforce 1-tick separation if ending an active Spear charge (zero NoSlow/BadPackets flags)
                     boolean needsSep = client.player.isUsingItem();
                     beginSpearTwoPopMaceFollowup(client, target, needsSep);
@@ -1493,6 +1556,10 @@ public class MaceTarget extends Module {
                         && distToTarget >= 2.0D && distToTarget <= 4.25D
                         && cooldownTimer.finished(cooldownMs.getValue())) {
                     if (tryFireSpearJabOpeningHit(client, target)) {
+                        if (betaSpearDiveEnabled && !spearElytraComboActive) {
+                            spearElytraComboActive = true;
+                            startSpearElytraMaceCooldown();
+                        }
                         beginSpearTwoPopMaceFollowup(client, target, true);
                         return;
                     }
@@ -1555,8 +1622,12 @@ public class MaceTarget extends Module {
                 || !actionMgr.canMutateHotbarSlotThisTick()) {
             return;
         }
-        // Strictly under 3 blocks fall distance (ground hits, jump-crits, or < 3.0m drops)
-        if (getEffectiveFallDistance(client) >= 3.0D) {
+        // Only Breach Swap on normal ground hits or regular jump-crits (< 1.50m fall).
+        // Never Breach Swap while falling for a mace smash or diving with Elytra (use Density instead).
+        if (isInElytraOrRocketDive(client)
+                || isInMidOrPostUnequipSmash(client)
+                || isFallingForSmash(client)
+                || getEffectiveFallDistance(client) >= MIN_NON_GLIDE_FALL_BLOCKS) {
             return;
         }
         if (!isEntityAllowedByTargetSelection(client, victim)) {
@@ -1604,14 +1675,7 @@ public class MaceTarget extends Module {
     }
 
     private long computeRandomizedSwapBackDelayMs() {
-        long a = Math.max(0L, Math.round(swapBackMinMs.getValue()));
-        long b = Math.max(0L, Math.round(swapBackMaxMs.getValue()));
-        long lo = Math.min(a, b);
-        long hi = Math.max(a, b);
-        if (hi <= 0L) {
-            return 0L;
-        }
-        return lo == hi ? lo : ThreadLocalRandom.current().nextLong(lo, hi + 1L);
+        return swapBackDelayMs.sampleRandomMs();
     }
 
     private void handleScheduledSwapBackTick(Minecraft client) {
@@ -1661,11 +1725,47 @@ public class MaceTarget extends Module {
 
     public static boolean isInActiveSpearTwoPopGrace(Minecraft client) {
         MaceTarget mod = instance;
-        if (mod == null || !mod.isEnabled() || !mod.spearTwoPop.getValue()) {
+        if (mod == null || !mod.isEnabled() || (!mod.spearTwoPop.getValue() && !mod.spearElytraMaceBeta.getValue())) {
             return false;
         }
-        return mod.smashState == SmashSequenceState.STEP_SPEAR_2POP_WAIT_MACE
+        return (mod.smashState == SmashSequenceState.STEP_SPEAR_2POP_WAIT_MACE
+                || mod.smashState == SmashSequenceState.STEP_SPEAR_ELYTRA_UNEQUIP)
                 && mod.groundedAfterDiveTicks <= mod.getSpearTwoPopGroundGraceTicks(client);
+    }
+
+    private int resolveSpearSlot(Minecraft client) {
+        if (client == null || client.player == null) {
+            return -1;
+        }
+        if (cachedSpearSlot >= 0 && cachedSpearSlot <= 8
+                && isSpearStack(client.player.getInventory().getItem(cachedSpearSlot))) {
+            return cachedSpearSlot;
+        }
+        updateDynamicMaceCacheAt4Hz(client, true);
+        return cachedSpearSlot;
+    }
+
+    private boolean isSpearElytraMaceReady(Minecraft client) {
+        if (!isEnabled() || !spearElytraMaceBeta.getValue() || !autoSwitch.getValue()
+                || client == null || client.player == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() < nextSpearElytraMaceAllowedMs) {
+            return false;
+        }
+        int spearSlot = resolveSpearSlot(client);
+        int maceSlot = resolveMaceSlot(client);
+        return spearSlot >= 0 && spearSlot <= 8 && maceSlot >= 0 && maceSlot <= 8 && spearSlot != maceSlot;
+    }
+
+    private void startSpearElytraMaceCooldown() {
+        long cdMs = Math.max(0L, Math.round(spearElytraCooldownSec.getValue() * 1000.0D));
+        nextSpearElytraMaceAllowedMs = System.currentTimeMillis() + cdMs;
+    }
+
+    public double getRemainingSpearElytraCooldownSec() {
+        long remMs = nextSpearElytraMaceAllowedMs - System.currentTimeMillis();
+        return remMs > 0L ? (remMs / 1000.0D) : 0.0D;
     }
 
     private int getLocalPingMs(Minecraft client) {
@@ -1746,6 +1846,9 @@ public class MaceTarget extends Module {
             return;
         }
         if (diveTarget != null && diveTarget.isAlive()) {
+            if (this.target != diveTarget) {
+                this.targetLockedAtMs = System.currentTimeMillis();
+            }
             this.target = diveTarget;
         }
         if (savedHotbarSlot == -1 && currentHotbarSlot >= 0 && currentHotbarSlot <= 8 && currentHotbarSlot != maceSlot) {
@@ -1762,8 +1865,18 @@ public class MaceTarget extends Module {
         if (!isEnabled() || !autoSwitch.getValue() || client == null || client.player == null || diveTarget == null) {
             return fallbackSlot;
         }
+        // Spear Elytra Mace (Beta): hand off Chestplate -> Spear when cooldown (s) is ready
+        if (!spearElytraComboActive && isSpearElytraMaceReady(client)) {
+            int spearSlot = resolveSpearSlot(client);
+            if (spearSlot >= 0 && spearSlot <= 8) {
+                if (savedHotbarSlot == -1 && fallbackSlot >= 0 && fallbackSlot <= 8 && fallbackSlot != spearSlot) {
+                    savedHotbarSlot = fallbackSlot;
+                }
+                return spearSlot;
+            }
+        }
         // Preserve Spear in hand so the player lands the Spear hit first before AutoMace swaps to Mace
-        if (spearTwoPop.getValue() && fallbackSlot >= 0 && fallbackSlot <= 8
+        if ((spearTwoPop.getValue() || spearElytraMaceBeta.getValue()) && fallbackSlot >= 0 && fallbackSlot <= 8
                 && isSpearStack(client.player.getInventory().getItem(fallbackSlot))) {
             return fallbackSlot;
         }
@@ -1855,6 +1968,8 @@ public class MaceTarget extends Module {
         int bestDensityWindSlot = -1;
         int bestDensityWindScore = -1;
         int firstAxeSlot = -1;
+        int bestSpearSlot = -1;
+        int bestSpearScore = -1;
         for (int slot = 0; slot < 9; slot++) {
             ItemStack stack = client.player.getInventory().getItem(slot);
             if (stack.isEmpty()) {
@@ -1880,6 +1995,12 @@ public class MaceTarget extends Module {
                     bestDensityWindScore = densityWindScore;
                     bestDensityWindSlot = slot;
                 }
+            } else if (isSpearStack(stack)) {
+                int spearScore = scoreSpearEnchantments(stack);
+                if (spearScore > bestSpearScore) {
+                    bestSpearScore = spearScore;
+                    bestSpearSlot = slot;
+                }
             } else if (firstAxeSlot == -1 && (stack.getItem() instanceof AxeItem || stack.is(ItemTags.AXES))) {
                 firstAxeSlot = slot;
             }
@@ -1890,6 +2011,7 @@ public class MaceTarget extends Module {
         cachedBreachEnchantSlot = bestBreachEnchantSlot;
         cachedDensityWindMaceSlot = bestDensityWindSlot;
         cachedAxeSlot = firstAxeSlot;
+        cachedSpearSlot = bestSpearSlot;
     }
 
     private boolean hasBreachEnchantment(ItemStack stack) {
@@ -1931,7 +2053,7 @@ public class MaceTarget extends Module {
         int breach = 0;
         ItemEnchantments enchantments = stack.getOrDefault(DataComponents.ENCHANTMENTS, ItemEnchantments.EMPTY);
         for (Object2IntMap.Entry<Holder<Enchantment>> entry : enchantments.entrySet()) {
-            String id = entry.getKey().getRegisteredName().toLowerCase();
+            String id = entry.getKey().getRegisteredName().toLowerCase(Locale.ROOT);
             int level = entry.getIntValue();
             if (id.contains("density")) {
                 density = level;
@@ -1941,9 +2063,24 @@ public class MaceTarget extends Module {
                 breach = level;
             }
         }
-        // Prioritize Density + Wind Burst synergy for >= 3 block hits, then plain Density
+        int densityPresenceBonus = density > 0 ? 1000 : 0;
         int synergyBonus = (density > 0 && windBurst > 0) ? 500 : 0;
-        return 100 + synergyBonus + (density * 60) + (windBurst * 45) + (breach * 10);
+        return 100 + densityPresenceBonus + synergyBonus + (density * 60) + (windBurst * 45) + (breach * 5);
+    }
+
+    private int scoreSpearEnchantments(ItemStack stack) {
+        int score = 100;
+        ItemEnchantments enchantments = stack.getOrDefault(DataComponents.ENCHANTMENTS, ItemEnchantments.EMPTY);
+        for (Object2IntMap.Entry<Holder<Enchantment>> entry : enchantments.entrySet()) {
+            String id = entry.getKey().getRegisteredName().toLowerCase(Locale.ROOT);
+            int level = entry.getIntValue();
+            if (id.contains("lunge")) {
+                score += level * 60;
+            } else {
+                score += level * 15;
+            }
+        }
+        return score;
     }
 
     private int scoreMaceEnchantments(ItemStack stack) {
@@ -2972,6 +3109,28 @@ public class MaceTarget extends Module {
             return;
         }
 
+        if (smashState == SmashSequenceState.STEP_SPEAR_ELYTRA_UNEQUIP) {
+            int curTick = ActionManager.getInstance().getClientTick();
+            if (target == null || !target.isAlive() || isWhitelistedFriend(client, target)) {
+                spearElytraComboActive = false;
+                transitionToSwapBackRestore(client);
+                return;
+            }
+            if (isWearingElytra(client)) {
+                if (curTick > stateCommittedTick && !ActionManager.getInstance().isSwapInProgress()) {
+                    yieldToPriority1AutoElytraUnequip(client);
+                    stateCommittedTick = curTick;
+                }
+                if (stateTickTimer.finished(450.0D)) {
+                    spearElytraComboActive = false;
+                    transitionToSwapBackRestore(client);
+                }
+                return;
+            }
+            beginSpearTwoPopMaceFollowup(client, target, false);
+            return;
+        }
+
         if (isWearingElytra(client)) {
             smashState = SmashSequenceState.IDLE;
             yieldToPriority1AutoElytraUnequip(client);
@@ -3020,66 +3179,34 @@ public class MaceTarget extends Module {
                     return;
                 }
                 int curTick = ActionManager.getInstance().getClientTick();
-                // Keep right-click released during the follow-up window so Spear cannot restart charging
                 if (curTick <= spearSuppressKeyUseUntilTick && client.options != null) {
                     client.options.keyUse.setDown(false);
                 }
                 if (client.player.isUsingItem() && client.gameMode != null) {
                     client.gameMode.releaseUsingItem(client.player);
-                    // Wait 1 tick after releasing item use so we never overlap ReleaseUse + Attack (NoSlow/BadPackets)
-                    spearTwoPopReadyTick = Math.max(spearTwoPopReadyTick, curTick + 1);
-                    return;
                 }
 
-                double dist = getPrecisionDistanceToTarget(client, target);
-                // Keep crosshair smoothly aligned onto enemy hitbox while waiting for the strike tick
-                if ("Silent".equalsIgnoreCase(aimMode.getValue())) {
-                    if (dist <= swingRange.getValue() + 2.5D) {
-                        queueSilentServerRotation(computeExactCenterAimAngle(client, target));
-                    }
-                } else if (dist <= swingRange.getValue() + 2.5D) {
-                    if (!ActionManager.verifyStrict3mAttackRaycast(client, target, swingRange.getValue(), client.player.getViewVector(1.0F))) {
-                        alignCameraOntoHitboxForStrike(client, target);
-                    }
+                // Keep crosshair aligned onto target while holding Spear so vanilla pick() keeps Spear attribute reach
+                if (!"Silent".equalsIgnoreCase(aimMode.getValue())
+                        && !(client.hitResult instanceof EntityHitResult ehr && ehr.getEntity() == target)) {
+                    alignCameraOntoHitboxForStrike(client, target);
                 }
 
-                // Dynamic reach-exit check: if we are about to fly past 2.90m, fire immediately on this tick
-                boolean aboutToExitReach = dist <= swingRange.getValue()
-                        && getPredictedDistanceToTarget(client, target, 1.0D) > Math.min(2.90D, swingRange.getValue() - 0.08D);
-
-                if (curTick < spearTwoPopReadyTick && !aboutToExitReach) {
-                    return;
-                }
-
-                ActionManager actionMgr = ActionManager.getInstance();
                 int maceSlot = resolveMaceSlot(client);
                 if (maceSlot == -1) {
                     maceSlot = targetMaceSlot;
                 }
 
-                if (maceSlot >= 0 && maceSlot <= 8 && dist <= Math.min(3.0D, swingRange.getValue())) {
-                    if (!actionMgr.isSafePreMotionTick()) {
-                        return;
-                    }
-                    boolean needSlotSwitch = client.player.getInventory().getSelectedSlot() != maceSlot;
-                    if (needSlotSwitch && !actionMgr.canMutateHotbarSlotThisTick()) {
-                        return;
-                    }
-                    if (needSlotSwitch) {
-                        selectHotbarSlotLegit(client, maceSlot);
-                        if (client.gameMode != null) {
-                            ((CarriedItemSyncInvoker) client.gameMode).attrium$ensureHasSentCarriedItem();
-                        }
-                    }
-                    if (performSpearTwoPopMaceAttack(client, target, true)) {
-                        cooldownTimer.reset();
-                        transitionToSwapBackRestore(client);
-                        return;
-                    }
+                // Attribute-swap legit attack: fire as soon as vanilla client.hitResult (with Spear reach) hits target
+                if (maceSlot >= 0 && maceSlot <= 8
+                        && tryLegitAttributeSwapMaceClick(client, target, maceSlot)) {
+                    cooldownTimer.reset();
+                    transitionToSwapBackRestore(client);
+                    return;
                 }
 
-                int maxWaitTicks = getSpearTwoPopGroundGraceTicks(client) + 3;
-                if (curTick > spearTwoPopReadyTick + maxWaitTicks || stateTickTimer.finished(650.0D)) {
+                int maxWaitTicks = getSpearTwoPopGroundGraceTicks(client) + 2;
+                if (curTick > spearTwoPopReadyTick + maxWaitTicks || stateTickTimer.finished(500.0D)) {
                     transitionToSwapBackRestore(client);
                 }
             }
@@ -3134,6 +3261,7 @@ public class MaceTarget extends Module {
     private void transitionToSwapBackRestore(Minecraft client) {
         postUnequipSmashEndTick = -100;
         lastActiveGlideDiveTick = -100;
+        spearElytraComboActive = false;
         suspendSilentRotation();
         resetKinematicAimState();
         ElytraTarget autoElytra = ElytraTarget.getInstance();
@@ -3276,6 +3404,7 @@ public class MaceTarget extends Module {
         suspendSilentRotation();
         resetKinematicAimState();
         target = null;
+        targetLockedAtMs = 0L;
     }
 
     /**
@@ -3545,37 +3674,19 @@ public class MaceTarget extends Module {
         if (client == null || client.player == null) {
             return -1;
         }
-        {
-            boolean needRefresh = (cachedBreachMaceSlot == -1 && cachedDensityWindMaceSlot == -1)
-                    || (cachedBreachMaceSlot >= 0 && !isMaceStack(client.player.getInventory().getItem(cachedBreachMaceSlot)))
-                    || (cachedDensityWindMaceSlot >= 0 && !isMaceStack(client.player.getInventory().getItem(cachedDensityWindMaceSlot)));
-            if (needRefresh) {
-                updateDynamicMaceCacheAt4Hz(client, true);
-            }
-            double fallDist = getEffectiveFallDistance(client);
-            if (smashState == SmashSequenceState.STEP_SPEAR_2POP_WAIT_MACE && spearTwoPopPeakFallDist > fallDist) {
-                fallDist = spearTwoPopPeakFallDist;
-            }
-            if (fallDist < 3.0D) {
-                if (cachedBreachEnchantSlot >= 0 && cachedBreachEnchantSlot <= 8
-                        && hasBreachEnchantment(client.player.getInventory().getItem(cachedBreachEnchantSlot))) {
-                    return cachedBreachEnchantSlot;
-                }
-                if (cachedBreachMaceSlot >= 0 && cachedBreachMaceSlot <= 8
-                        && isMaceStack(client.player.getInventory().getItem(cachedBreachMaceSlot))) {
-                    return cachedBreachMaceSlot;
-                }
-            } else {
-                if (cachedDensityWindMaceSlot >= 0 && cachedDensityWindMaceSlot <= 8
-                        && isMaceStack(client.player.getInventory().getItem(cachedDensityWindMaceSlot))) {
-                    return cachedDensityWindMaceSlot;
-                }
-            }
+        boolean needRefresh = cachedDensityWindMaceSlot == -1
+                || (cachedDensityWindMaceSlot >= 0
+                && !isMaceStack(client.player.getInventory().getItem(cachedDensityWindMaceSlot)));
+        if (needRefresh) {
+            updateDynamicMaceCacheAt4Hz(client, true);
         }
-        if (cachedMaceSlot >= 0 && cachedMaceSlot <= 8) {
-            if (isMaceStack(client.player.getInventory().getItem(cachedMaceSlot))) {
-                return cachedMaceSlot;
-            }
+        if (cachedDensityWindMaceSlot >= 0 && cachedDensityWindMaceSlot <= 8
+                && isMaceStack(client.player.getInventory().getItem(cachedDensityWindMaceSlot))) {
+            return cachedDensityWindMaceSlot;
+        }
+        if (cachedMaceSlot >= 0 && cachedMaceSlot <= 8
+                && isMaceStack(client.player.getInventory().getItem(cachedMaceSlot))) {
+            return cachedMaceSlot;
         }
         updateDynamicMaceCacheAt4Hz(client, true);
         return cachedMaceSlot;
@@ -3621,7 +3732,7 @@ public class MaceTarget extends Module {
     }
 
     private boolean isChargingSpearForTwoPop(Minecraft client) {
-        return spearTwoPop.getValue()
+        return (spearTwoPop.getValue() || spearElytraMaceBeta.getValue())
                 && client != null
                 && client.player != null
                 && client.player.isUsingItem()
@@ -3641,10 +3752,17 @@ public class MaceTarget extends Module {
      * Detects when a Spear charge hit or manual Spear hit just connected on the target while dropping.
      */
     private boolean tryFireSpearJabOpeningHit(Minecraft client, LivingEntity candidate) {
+        return tryFireSpearJabOpeningHit(client, candidate, false);
+    }
+
+    private boolean tryFireSpearJabOpeningHit(Minecraft client, LivingEntity candidate, boolean allowWhileGliding) {
         if (client == null || client.player == null || client.player.connection == null || candidate == null) {
             return false;
         }
-        if (client.player.isUsingItem() || client.player.isFallFlying() || isWearingElytra(client)) {
+        if (!isSpearStack(client.player.getMainHandItem())) {
+            return false;
+        }
+        if (client.player.isUsingItem() || (!allowWhileGliding && (client.player.isFallFlying() || isWearingElytra(client)))) {
             return false;
         }
         ActionManager actionMgr = ActionManager.getInstance();
@@ -3823,7 +3941,6 @@ public class MaceTarget extends Module {
         if (client == null || client.player == null || targetEntity == null || !autoSwitch.getValue()) {
             return;
         }
-        // Snapshot fall distance BEFORE any ground contact so Beta Breach/Density choice stays accurate
         spearTwoPopPeakFallDist = Math.max(getEffectiveFallDistance(client), lastAirbornePeakFallDist);
 
         int maceSlot = resolveMaceSlot(client);
@@ -3839,63 +3956,71 @@ public class MaceTarget extends Module {
 
         int curTick = ActionManager.getInstance().getClientTick();
         boolean wasUsingItem = client.player.isUsingItem();
-        boolean mustSeparate = needsOneTickSeparation || wasUsingItem;
-        int delayTicks = computeDynamicSpearTwoPopDelayTicks(client, targetEntity, mustSeparate);
 
-        // Release Spear charge cleanly & suppress keyUse across the follow-up window
+        // Release Spear charge cleanly so vanilla handleKeybinds() -> startAttack() can consume our legit attack click
         if (client.options != null) {
             client.options.keyUse.setDown(false);
         }
         if (wasUsingItem && client.gameMode != null) {
             client.gameMode.releaseUsingItem(client.player);
         }
-        spearSuppressKeyUseUntilTick = curTick + Math.max(2, delayTicks + 2);
+        spearSuppressKeyUseUntilTick = curTick + 3;
 
         CombatStateManager.acquireMaceSmashLock();
         lastActiveGlideDiveTick = curTick;
         postUnequipSmashEndTick = Math.max(postUnequipSmashEndTick, curTick + 25);
 
-        if (delayTicks <= 0) {
-            ActionManager actionMgr = ActionManager.getInstance();
-            double dist = getPrecisionDistanceToTarget(client, targetEntity);
-            if ("Silent".equalsIgnoreCase(aimMode.getValue())) {
-                if (dist <= swingRange.getValue() + 2.0D) {
-                    queueSilentServerRotation(computeExactCenterAimAngle(client, targetEntity));
-                }
-            } else if (dist <= swingRange.getValue() + 2.0D) {
-                if (!ActionManager.verifyStrict3mAttackRaycast(client, targetEntity, swingRange.getValue(), client.player.getViewVector(1.0F))) {
-                    alignCameraOntoHitboxForStrike(client, targetEntity);
-                }
-            }
-
-            boolean needSlotSwitch = client.player.getInventory().getSelectedSlot() != maceSlot;
-            if (dist <= Math.min(3.0D, swingRange.getValue())
-                    && !isWearingElytra(client)
-                    && actionMgr.isSafePreMotionTick()
-                    && (!needSlotSwitch || actionMgr.canMutateHotbarSlotThisTick())) {
-                if (needSlotSwitch) {
-                    selectHotbarSlotLegit(client, maceSlot);
-                    if (client.gameMode != null) {
-                        ((CarriedItemSyncInvoker) client.gameMode).attrium$ensureHasSentCarriedItem();
-                    }
-                }
-                if (performSpearTwoPopMaceAttack(client, targetEntity, true)) {
-                    cooldownTimer.reset();
-                    transitionToSwapBackRestore(client);
-                    return;
-                }
-            }
-            spearTwoPopReadyTick = curTick + 1;
-            stateCommittedTick = curTick;
-            stateTickTimer.reset();
-            smashState = SmashSequenceState.STEP_SPEAR_2POP_WAIT_MACE;
+        // Immediate same-tick Attribute Swap: while vanilla client.hitResult still holds the Spear-reach EntityHitResult,
+        // swap to Density Mace + flush C09 + trigger legit keyAttack click and let vanilla startAttack() & the server decide.
+        if (tryLegitAttributeSwapMaceClick(client, targetEntity, maceSlot)) {
+            cooldownTimer.reset();
+            transitionToSwapBackRestore(client);
             return;
         }
 
-        spearTwoPopReadyTick = curTick + delayTicks;
+        // Otherwise stay on Spear for 1 tick so vanilla GameRenderer.pick() retains Spear reach until crosshair touches target
+        spearTwoPopReadyTick = curTick;
         stateCommittedTick = curTick;
         stateTickTimer.reset();
         smashState = SmashSequenceState.STEP_SPEAR_2POP_WAIT_MACE;
+    }
+
+    /**
+     * Legit Attribute-Swap Double Pop Attack:
+     * - Never runs a custom reach calculation or sends a forged attack packet directly.
+     * - Only fires when Minecraft's own vanilla client.hitResult (picked with Spear reach) is on targetEntity.
+     * - Switches to Density Mace, flushes C09, and queues a real KeyMapping.click(keyAttack) consumed by
+     *   vanilla Minecraft.handleKeybinds() -> startAttack() on this exact tick so the server decides validity.
+     */
+    private boolean tryLegitAttributeSwapMaceClick(Minecraft client, LivingEntity targetEntity, int maceSlot) {
+        if (client == null || client.player == null || client.gameMode == null
+                || client.options == null || targetEntity == null || client.screen != null) {
+            return false;
+        }
+        if (isWhitelistedFriend(client, targetEntity) || isPlayerInCobweb(client)) {
+            return false;
+        }
+        if (client.player.isUsingItem() || client.player.isFallFlying() || isWearingElytra(client)) {
+            return false;
+        }
+        ActionManager actionMgr = ActionManager.getInstance();
+        if (!actionMgr.isSafePreMotionTick()) {
+            return false;
+        }
+        if (!(client.hitResult instanceof EntityHitResult ehr) || ehr.getEntity() != targetEntity) {
+            return false;
+        }
+        boolean needSlotSwitch = client.player.getInventory().getSelectedSlot() != maceSlot;
+        if (needSlotSwitch) {
+            if (!actionMgr.canMutateHotbarSlotThisTick()) {
+                return false;
+            }
+            selectHotbarSlotLegit(client, maceSlot);
+            ((CarriedItemSyncInvoker) client.gameMode).attrium$ensureHasSentCarriedItem();
+        }
+        KeyMapping.click(InputConstants.getKey(client.options.keyAttack.saveString()));
+        actionMgr.recordInteractionDispatched(client);
+        return true;
     }
 
     private boolean performSpearTwoPopMaceAttack(Minecraft client, LivingEntity targetEntity, boolean allowZeroTickSameTick) {
@@ -3963,28 +4088,74 @@ public class MaceTarget extends Module {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
+    private boolean isCurrentTargetStillValid(
+            Minecraft client,
+            LivingEntity current,
+            double maxRange,
+            double maxFov
+    ) {
+        if (current == null || !current.isAlive() || !isEntityAllowedByTargetSelection(client, current)) {
+            return false;
+        }
+        double dist = getPrecisionDistanceToTarget(client, current);
+        if (dist > maxRange + 1.0D) {
+            return false;
+        }
+        if (maxFov < 360.0D) {
+            Angle angleToTarget = MathAngle.calculateAngle(getExactBoundingBoxCenter(current.getBoundingBox()));
+            double fovDiff = MathAngle.difference(MathAngle.cameraAngle(), angleToTarget);
+            if (fovDiff > (maxFov * 0.5D) + 12.0D) {
+                return false;
+            }
+        }
+        if (!ActionManager.hasLineOfSight(client, current)) {
+            return false;
+        }
+        if (client.player.isFallFlying() && !isGlidingTowardTarget(client, current)) {
+            return false;
+        }
+        return true;
+    }
+
     private void findTargetFromPreFilteredCache(Minecraft client) {
         if (isGroundedOrAscendingLockout(client)) {
             target = null;
+            targetLockedAtMs = 0L;
             return;
         }
 
-        // Preserve locked target throughout the post-unequip Mace smash window so aim never drops mid-smash!
-        if (isInMidOrPostUnequipSmash(client) && target != null && target.isAlive()
+        // Preserve locked target throughout any active smash or post-unequip window so aim never drops mid-smash!
+        if ((isInMidOrPostUnequipSmash(client) || smashState != SmashSequenceState.IDLE)
+                && target != null && target.isAlive()
                 && isEntityAllowedByTargetSelection(client, target)
                 && getPrecisionDistanceToTarget(client, target) <= aimRange.getValue() + 2.0D) {
-            return;
-        }
-
-        List<LivingEntity> candidates = ActionManager.getInstance().getValidTargets(client);
-        if (candidates.isEmpty()) {
-            target = null;
             return;
         }
 
         double maxRange = aimRange.getValue();
         double maxRangeSqr = maxRange * maxRange;
         double maxFov = maceFov.getValue();
+        long nowMs = System.currentTimeMillis();
+        long switchDelayMs = Math.max(0L, Math.round(targetSwitchDelayMs.getValue()));
+
+        boolean currentValid = isCurrentTargetStillValid(client, target, maxRange, maxFov);
+        if (currentValid) {
+            if (targetLockedAtMs <= 0L) {
+                targetLockedAtMs = nowMs;
+            }
+            // Hold lock on current valid target until Target Switch Delay (ms) has elapsed
+            if ((nowMs - targetLockedAtMs) < switchDelayMs) {
+                return;
+            }
+        }
+
+        List<LivingEntity> candidates = ActionManager.getInstance().getValidTargets(client);
+        if (candidates.isEmpty()) {
+            target = null;
+            targetLockedAtMs = 0L;
+            return;
+        }
+
         double eyeX = client.player.getX();
         double eyeY = client.player.getEyeY();
         double eyeZ = client.player.getZ();
@@ -4029,7 +4200,27 @@ public class MaceTarget extends Module {
             bestTarget = living;
         }
 
-        target = bestTarget;
+        // Hysteresis: when multiple enemies are nearby, require the new target to be meaningfully closer
+        // (>= 1.25m closer, or inside immediate Swing Range while the current target is still far)
+        if (currentValid && bestTarget != null && bestTarget != target) {
+            double currentDist = getPrecisionDistanceToTarget(client, target);
+            double bestDist = Math.sqrt(bestDistSqr);
+            boolean urgentStrikeSwap = bestDist <= swingRange.getValue()
+                    && currentDist > (swingRange.getValue() + 1.5D);
+            if (!urgentStrikeSwap && (bestDist + 1.25D) >= currentDist) {
+                return;
+            }
+        }
+
+        if (bestTarget != target) {
+            target = bestTarget;
+            targetLockedAtMs = bestTarget != null ? nowMs : 0L;
+            if (bestTarget != null) {
+                hasPrevError = false;
+                hitboxLocked = false;
+                hitboxLockedTargetId = -1;
+            }
+        }
     }
 
     private void resetAllStates() {
@@ -4048,6 +4239,9 @@ public class MaceTarget extends Module {
         cachedBreachEnchantSlot = -1;
         cachedDensityWindMaceSlot = -1;
         cachedAxeSlot = -1;
+        cachedSpearSlot = -1;
+        spearElytraComboActive = false;
+        nextSpearElytraMaceAllowedMs = 0L;
         betaTrackedTargetId = -1;
         betaEnemyVx = 0.0D;
         betaEnemyVy = 0.0D;
@@ -4060,6 +4254,7 @@ public class MaceTarget extends Module {
         silentRotationActive = false;
         resetKinematicAimState();
         target = null;
+        targetLockedAtMs = 0L;
     }
 
     // =========================================================================

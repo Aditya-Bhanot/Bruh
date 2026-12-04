@@ -5,6 +5,7 @@ import attrium.ru.api.module.ModuleCategory;
 import attrium.ru.api.settings.impl.BooleanSetting;
 import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import attrium.ru.manager.FriendManager;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -35,9 +36,8 @@ public class SprintReset extends Module {
 
     private final ModeSetting mode = register(new ModeSetting("Mode", "Sprint reset method.", "Smart", "WTap", "STap", "Smart"));
     private final NumberSetting chance = register(new NumberSetting("Chance (%)", "Trigger chance per valid hit.", 85.0D, 10.0D, 100.0D, 5.0D));
-    private final NumberSetting releaseDelayMs = register(new NumberSetting("Release Delay (ms)", "Milliseconds to wait before releasing W (0 - 500ms).", 0.0D, 0.0D, 500.0D, 5.0D));
-    private final NumberSetting holdDurationMs = register(new NumberSetting("Hold Duration (ms)", "Base milliseconds to hold the reset (25 - 500ms; 250ms randomizes to 100-350ms).", 100.0D, 25.0D, 500.0D, 5.0D));
-    private final BooleanSetting randomizeDelay = register(new BooleanSetting("Randomize Delay", "Randomize Hold Duration naturally around your setting (e.g. 250ms -> 100 to 350ms).", true));
+    private final RangeSetting releaseDelayMs = register(new RangeSetting("Release Delay (ms)", "Randomized millisecond range to wait before releasing W.", 0.0D, 50.0D, 0.0D, 500.0D, 5.0D, "ms"));
+    private final RangeSetting holdDurationMs = register(new RangeSetting("Hold Duration (ms)", "Randomized millisecond range to hold the sprint reset.", 100.0D, 250.0D, 25.0D, 500.0D, 5.0D, "ms"));
     private final NumberSetting sTapRange = register(new NumberSetting("STap Range", "Max distance for Smart mode STap.", 2.35D, 1.50D, 3.00D, 0.05D));
     private final BooleanSetting selectHits = register(new BooleanSetting("Select Hits", "Skip reset if target is in hurt frames.", true));
     private final BooleanSetting onlySprinting = register(new BooleanSetting("Only Sprinting", "Only reset while sprinting.", true));
@@ -149,28 +149,11 @@ public class SprintReset extends Module {
     }
 
     private long resolveRandomizedHoldMs() {
-        long baseMs = Math.max(25L, Math.round(holdDurationMs.getValue()));
-        if (!randomizeDelay.getValue()) {
-            return baseMs;
-        }
-        // Maps 250ms (5t) -> 100ms..350ms (2t..7t), scaling proportionally for other values
-        long downSpread = Math.min(150L, Math.max(25L, Math.round(baseMs * 0.60D)));
-        long upSpread = baseMs >= 150L ? 100L : 50L;
-        long minMs = Math.max(25L, baseMs - downSpread);
-        long maxMs = Math.min(600L, baseMs + upSpread);
-        return minMs >= maxMs
-                ? minMs
-                : ThreadLocalRandom.current().nextLong(minMs, maxMs + 1L);
+        return Math.max(25L, holdDurationMs.sampleRandomMs());
     }
 
     private long resolveRandomizedReleaseDelayMs() {
-        long baseMs = Math.max(0L, Math.round(releaseDelayMs.getValue()));
-        if (!randomizeDelay.getValue() || baseMs <= 0L) {
-            return baseMs;
-        }
-        long minMs = Math.max(0L, baseMs - 50L);
-        long maxMs = Math.min(500L, baseMs + 50L);
-        return ThreadLocalRandom.current().nextLong(minMs, maxMs + 1L);
+        return releaseDelayMs.sampleRandomMs();
     }
 
     private void onClientAttack(Entity target) {
