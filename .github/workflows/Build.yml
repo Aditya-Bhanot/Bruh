@@ -1,0 +1,18 @@
+permissions:
+  contents: write
+  actions: write
+      - name: Clean up old releases and workflow runs
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Keep only the latest 1 release (delete older releases & tags)
+          gh release list --repo "$REPO" --limit 20 --json tagName -q '.[1:][].tagName' | while read -r tag; do
+            [ -n "$tag" ] && gh release delete "$tag" --repo "$REPO" --cleanup-tag -y || true
+          done
+
+          # Keep only the latest 3 workflow runs (delete older runs & logs)
+          gh run list --repo "$REPO" --limit 30 --json databaseId -q '.[3:][].databaseId' | while read -r id; do
+            [ -n "$id" ] && gh run delete "$id" --repo "$REPO" || true
+          done

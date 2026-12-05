@@ -1,0 +1,29 @@
+# Gradle & build outputs
+.gradle/
+build/
+/target/
+out/
+
+# Minecraft runtime folder
+run/
+
+# IDE & editor files
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.bak
+
+# Local backups & audit scripts
+.attrium_backup_*/
+.attrium_purge_backup_*/
+AUDIT_REPORT.md
+*.py

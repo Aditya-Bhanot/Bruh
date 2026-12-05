@@ -1,0 +1,234 @@
+{
+  "ui.click": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "ui.collapse": {
+    "sounds": [
+      {
+        "name": "attrium:collapse",
+        "stream": false
+      }
+    ]
+  },
+  "ui.hover": {
+    "sounds": [
+      {
+        "name": "attrium:hover",
+        "stream": false
+      }
+    ]
+  },
+  "ui.keypress": {
+    "sounds": [
+      {
+        "name": "attrium:keypress",
+        "stream": false
+      }
+    ]
+  },
+  "ui.scroll": {
+    "sounds": [
+      {
+        "name": "attrium:scroll",
+        "stream": false
+      }
+    ]
+  },
+  "ui.toggle": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "moan1": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "moan2": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "moan3": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "moan4": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "crime": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "metallic": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "module_enable": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "module_disable": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "on": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "off": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "module_enable_type2": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "module_disable_type2": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "searchtyping": {
+    "sounds": [
+      {
+        "name": "attrium:keypress",
+        "stream": false
+      }
+    ]
+  },
+  "slider": {
+    "sounds": [
+      {
+        "name": "attrium:scroll",
+        "stream": false
+      }
+    ]
+  },
+  "switchcategory": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "no-settings": {
+    "sounds": [
+      {
+        "name": "attrium:collapse",
+        "stream": false
+      }
+    ]
+  },
+  "buttonclick": {
+    "sounds": [
+      {
+        "name": "attrium:click",
+        "stream": false
+      }
+    ]
+  },
+  "unknowncommand": {
+    "sounds": [
+      {
+        "name": "attrium:collapse",
+        "stream": false
+      }
+    ]
+  },
+  "welcome": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "frag_effect_echo_main": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "frag_effect_knock_main": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "frag_effect_pulse": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  },
+  "frag_effect_sparks_collision": {
+    "sounds": [
+      {
+        "name": "attrium:toggle",
+        "stream": false
+      }
+    ]
+  }
+}

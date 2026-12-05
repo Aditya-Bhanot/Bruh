@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "better-block-entities",
+  "version": "${version}",
+  "name": "Better Block Entities",
+  "description": "Improves block entity rendering performance and batching.",
+  "authors": [
+    "Attitude-Wings"
+  ],
+  "contact": {
+    "homepage": "https://discord.gg/zRmrRKffP4",
+    "sources": "https://discord.gg/zRmrRKffP4"
+  },
+  "license": "LPGPLv3",
+  "icon": "assets/attrium/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "main": [
+      "attrium.ru.Engine"
+    ],
+    "client": [
+      "attrium.ru.Engine"
+    ]
+  },
+  "mixins": [
+    "attrium.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.2",
+    "minecraft": "${minecraft_dependency}",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
