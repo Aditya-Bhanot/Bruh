@@ -7,6 +7,7 @@ import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import attrium.ru.api.module.Module;
+import attrium.ru.api.module.impl.movement.MoveFix;
 import attrium.ru.mixin.MovePlayerPacketAccessor;
 import attrium.ru.api.module.impl.combat.aura.Angle;
 import attrium.ru.api.module.impl.combat.aura.AngleConfig;
@@ -104,7 +105,7 @@ public final class RotationManager {
     }
 
     public boolean isMoveFixEnabledForCurrentTick() {
-        return spoofingActive && requestedMoveFix;
+        return spoofingActive && MoveFix.isActive();
     }
 
     public RotationPriority getWinningTickPriority() {
@@ -411,7 +412,7 @@ public final class RotationManager {
                     new Angle.VecRotation(silentAngle, silentAngle.toVector()),
                     requestedTargetEntity,
                     2,
-                    requestedMoveFix ? cachedMoveFixOnConfig : cachedMoveFixOffConfig,
+                    MoveFix.isActive() ? cachedMoveFixOnConfig : cachedMoveFixOffConfig,
                     taskPrio,
                     winningModuleOwner
             );

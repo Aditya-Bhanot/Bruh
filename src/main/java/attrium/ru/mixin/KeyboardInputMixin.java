@@ -19,6 +19,9 @@ import attrium.ru.utils.inventory.InventoryFlowManager;
 public abstract class KeyboardInputMixin {
     @ModifyExpressionValue(method = "tick", at = @At(value = "NEW", target = "(ZZZZZZZ)Lnet/minecraft/world/entity/player/Input;"))
     private Input attrium$tickHook(Input original) {
+        if (attrium.ru.api.module.impl.combat.AutoPearlCatch.shouldFreezeMovement()) {
+            return new Input(false, false, false, false, false, false, false);
+        }
         InputEvent event = Manager.postEvent(new InputEvent(original));
         InventoryFlowManager.input(event);
         return attrium$transformInput(event.getInput());
@@ -34,9 +37,7 @@ public abstract class KeyboardInputMixin {
         if (client.player == null
                 || attrium$shouldPreserveInventoryMovement()
                 || angle == null
-                || plan == null
-                || !plan.isMoveCorrection()
-                || !plan.isFreeCorrection()) {
+                || !rotationController.isFreeCorrectionActive()) {
             return input;
         }
 

@@ -49,7 +49,9 @@ public abstract class MultiPlayerGameModeMixin {
         InteractEntityEvent interactEvent = Manager.postEvent(new InteractEntityEvent(target));
         if (attackEvent.isCancelled() || interactEvent.isCancelled()) {
             ci.cancel();
+            return;
         }
+        attrium.ru.api.module.impl.combat.MaceTarget.onDirectPlayerAttackHead(player, target);
     }
 
     @Inject(method = "useItem", at = @At("HEAD"), cancellable = true)

@@ -4,6 +4,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import attrium.ru.api.module.impl.combat.aura.impl.LinearConstructor;
 import attrium.ru.api.module.impl.combat.aura.impl.RotateConstructor;
+import attrium.ru.api.module.impl.movement.MoveFix;
 
 public class AngleConfig {
     public static final AngleConfig DEFAULT = new AngleConfig(new LinearConstructor(), true, true);
@@ -24,6 +25,6 @@ public class AngleConfig {
     }
 
     public AngleConstructor createRotationPlan(Angle angle, Vec3 vec, Entity entity, int reset) {
-        return new AngleConstructor(angle, vec, entity, angleSmooth, reset, resetThreshold, moveCorrection, freeCorrection);
+        return new AngleConstructor(angle, vec, entity, angleSmooth, reset, resetThreshold, MoveFix.isActive(), MoveFix.isSilentInputFix());
     }
 }

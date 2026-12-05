@@ -13,6 +13,7 @@ import attrium.ru.api.events.impl.RotationUpdateEvent;
 import attrium.ru.api.events.impl.TickEvent;
 import attrium.ru.api.events.types.EventPhase;
 import attrium.ru.api.module.Module;
+import attrium.ru.api.module.impl.movement.MoveFix;
 import attrium.ru.api.module.impl.combat.aura.back.BackAngle;
 import attrium.ru.api.module.impl.combat.aura.impl.RotateConstructor;
 import attrium.ru.api.module.impl.combat.aura.util.TaskPriority;
@@ -146,8 +147,7 @@ public class AngleConnection {
         if (BaritoneMovementHelper.isBaritoneActive(client.player)) {
             return MathAngle.cameraAngle();
         }
-        AngleConstructor rotationPlan = getCurrentRotationPlan();
-        return currentAngle != null && rotationPlan != null && rotationPlan.isMoveCorrection()
+        return currentAngle != null && MoveFix.isActive()
                 ? currentAngle
                 : MathAngle.cameraAngle();
     }
@@ -157,13 +157,11 @@ public class AngleConnection {
         if (BaritoneMovementHelper.isBaritoneActive(client.player)) {
             return false;
         }
-        AngleConstructor rotationPlan = getCurrentRotationPlan();
-        return currentAngle != null && rotationPlan != null && rotationPlan.isMoveCorrection();
+        return currentAngle != null && MoveFix.isActive();
     }
 
     public boolean isFreeCorrectionActive() {
-        AngleConstructor rotationPlan = getCurrentRotationPlan();
-        return isMoveCorrectionActive() && rotationPlan != null && rotationPlan.isFreeCorrection();
+        return isMoveCorrectionActive() && MoveFix.isSilentInputFix();
     }
 
     public boolean isReturning() {
@@ -497,7 +495,6 @@ public class AngleConnection {
 
     @SubscribeEvent
     private void onTick(TickEvent.Pre event) {
-        if (attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.getInstance().isHigherPriorityBusy(attrium.ru.api.module.impl.combat.MaceTarget.ActionManager.PRIO_AURA)) return; /* attrium-sync-guard */
         tick(event.getClient());
     }
 

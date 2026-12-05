@@ -31,7 +31,9 @@ import attrium.ru.api.module.impl.combat.MaceTarget.CombatStateManager;
 import attrium.ru.api.module.impl.combat.aura.util.StopWatch;
 import attrium.ru.api.settings.Setting;
 import attrium.ru.api.settings.impl.BooleanSetting;
+import attrium.ru.api.settings.impl.ModeSetting;
 import attrium.ru.api.settings.impl.NumberSetting;
+import attrium.ru.api.settings.impl.RangeSetting;
 import attrium.ru.utils.inventory.lookup.InventoryUtils;
 
 import java.lang.reflect.Field;
@@ -81,28 +83,55 @@ public final class ElytraTarget extends Module {
             "Toggle Bind: [NONE]",
             "Click this, then press any key or mouse button to bind AutoElytra ON/OFF toggle (ESC/BACKSPACE clears).",
             false));
-    private static final double MAIN_HEIGHT_RANGE = 6.0D;
-    private static final double MAIN_PRE_HIT_RANGE = 2.7D;
-    private static final double MAIN_MIN_DROP_DIST = 1.5D;
-
     private final BooleanSetting flightCancelReequip = register(new BooleanSetting(
             "Flight Cancel Re-Equip",
             "Re-equips Elytra after cancelling glide so you stay ready to fly immediately after impact.",
             true));
-    private final BooleanSetting randomization = register(new BooleanSetting(
-            "Randomization", "Enable randomized delay variance for elytra re-equip cooldowns.", false));
-    private final NumberSetting minRandomMs = register(new NumberSetting(
-            "Min Random (ms)", "Minimum random delay in milliseconds.", 0.0D, 0.0D, 500.0D, 1.0D));
-    private final NumberSetting maxRandomMs = register(new NumberSetting(
-            "Max Random (ms)", "Maximum random delay in milliseconds.", 0.0D, 0.0D, 500.0D, 1.0D));
-    private final NumberSetting reequipDelayMs = register(new NumberSetting(
-            "Reequip Delay (ms)", "Dynamic delay in milliseconds before re-equipping the elytra (250ms default).", 250.0D, 0.0D, 1000.0D, 1.0D));
+    private final RangeSetting reequipDelayRangeMs = register(new RangeSetting(
+            "Reequip Delay (ms)",
+            "Randomized millisecond delay range before re-equipping the Elytra after impact or unequip.",
+            200.0D, 280.0D, 0.0D, 1000.0D, 5.0D, "ms"));
+    private final ModeSetting timingCurve = register(new ModeSetting(
+            "Timing Curve",
+            "Gaussian clusters re-equip delays naturally around the midpoint; Uniform spreads evenly.",
+            "Gaussian", "Gaussian", "Uniform"));
+    private final NumberSetting outlierChancePct = register(new NumberSetting(
+            "Outlier Chance (%)",
+            "Chance to add an occasional slower human-like hesitation delay on re-equip.",
+            8.0D, 0.0D, 35.0D, 1.0D));
     private final BooleanSetting automaceSync = register(new BooleanSetting(
             "Automace Sync", "Synchronize elytra unequip/equip priorities with AutoMace via ActionManager.", true));
     private final BooleanSetting disableOnGround = register(new BooleanSetting(
             "Disable on Ground", "Swap to chestplate and reset flight state when touching the ground.", true));
+    private final BooleanSetting skipReequipOnKb = register(new BooleanSetting(
+            "Skip Re-Equip On KB", "Avoid re-equipping the Elytra while taking knockback (hurtTime > 0).", true));
     private final BooleanSetting clickSim = register(new BooleanSetting(
             "ClickSim", "Simulate client click input during legit hotbar armor swaps.", true));
+
+    private final BooleanSetting interceptTuning = register(new BooleanSetting(
+            "Intercept Tuning", "Show advanced dive intercept, lead prediction, and swap spacing settings.", false));
+    private final NumberSetting preHitRange = register(new NumberSetting(
+            "Pre-Hit Range (m)", "Strike radius around target for unequipping Elytra before impact.", 2.7D, 1.5D, 6.0D, 0.1D));
+    private final NumberSetting heightRange = register(new NumberSetting(
+            "Height Range (m)", "Maximum horizontal/3D distance for high-altitude dive detection.", 6.0D, 2.0D, 14.0D, 0.2D));
+    private final NumberSetting minDropDist = register(new NumberSetting(
+            "Min Drop Dist (m)", "Minimum drop clearance in blocks before mid-air Elytra equip/unequip triggers.", 1.5D, 0.5D, 5.0D, 0.1D));
+    private final NumberSetting closeCancelDist = register(new NumberSetting(
+            "Close Cancel Dist (m)", "Emergency close-range unequip distance so you never fly past a target.", 3.8D, 2.0D, 6.5D, 0.1D));
+    private final NumberSetting leadScale = register(new NumberSetting(
+            "Lead Scale", "Multiplier for dynamic velocity/ping unequip lead prediction.", 1.0D, 0.5D, 1.8D, 0.05D));
+    private final NumberSetting minDiveAngleDeg = register(new NumberSetting(
+            "Min Dive Angle", "Minimum downward dive angle in degrees before intercept unequip triggers.", 10.0D, 0.0D, 60.0D, 1.0D));
+    private final NumberSetting minDiveSpeed = register(new NumberSetting(
+            "Min Dive Speed", "Minimum 3D relative closing speed (blocks/tick) required for intercept unequip.", 0.20D, 0.05D, 0.80D, 0.05D));
+    private final NumberSetting postEquipGraceMs = register(new NumberSetting(
+            "Post-Equip Grace (ms)", "Minimum milliseconds after equipping Elytra before it can unequip again.", 220.0D, 50.0D, 600.0D, 10.0D));
+    private final NumberSetting minSwapSpacingMs = register(new NumberSetting(
+            "Min Swap Spacing (ms)", "Minimum milliseconds between automatic armor swaps.", 120.0D, 50.0D, 400.0D, 10.0D));
+    private final NumberSetting windChargeSettleMs = register(new NumberSetting(
+            "Wind Charge Settle (ms)", "Delay after a Wind Charge launch before AutoElytra equips mid-air.", 200.0D, 0.0D, 500.0D, 10.0D));
+    private final NumberSetting idleAutoGlideSec = register(new NumberSetting(
+            "Idle Auto-Glide (s)", "Seconds wearing Elytra airborne without gliding before pulsing glide.", 3.5D, 0.5D, 10.0D, 0.5D));
 
 
     private final NumberSetting savedToggleKeyCode = register(new NumberSetting(
@@ -179,6 +208,17 @@ public final class ElytraTarget extends Module {
         super("AutoElytra", "Deploys and manages Elytra flight automatically in midair", ModuleCategory.MOVEMENT);
         instance = this;
         savedToggleKeyCode.visibleWhen(() -> false);
+        preHitRange.visibleWhen(interceptTuning::getValue);
+        heightRange.visibleWhen(interceptTuning::getValue);
+        minDropDist.visibleWhen(interceptTuning::getValue);
+        closeCancelDist.visibleWhen(interceptTuning::getValue);
+        leadScale.visibleWhen(interceptTuning::getValue);
+        minDiveAngleDeg.visibleWhen(interceptTuning::getValue);
+        minDiveSpeed.visibleWhen(interceptTuning::getValue);
+        postEquipGraceMs.visibleWhen(interceptTuning::getValue);
+        minSwapSpacingMs.visibleWhen(interceptTuning::getValue);
+        windChargeSettleMs.visibleWhen(interceptTuning::getValue);
+        idleAutoGlideSec.visibleWhen(interceptTuning::getValue);
         bindToggleKey.visibleWhen(() -> {
             pollToggleBindCapture();
             return true;
@@ -210,9 +250,7 @@ public final class ElytraTarget extends Module {
         }
         migratedLegacyDefaultsOnce = true;
 
-        if (Math.abs(reequipDelayMs.getValue() - 217.0D) < 0.01D) {
-            reequipDelayMs.setValue(200.0D);
-        }
+        // Dual-thumb reequipDelayRangeMs defaults to 200-280ms directly
     }
 
     public static ElytraTarget getInstance() {
@@ -475,7 +513,7 @@ public final class ElytraTarget extends Module {
                 && MaceTarget.isEntityAllowedByAutoMaceTargets(mc, autoMace.getTarget())) {
             cachedTarget = autoMace.getTarget();
         } else if (wearingElytra || flightState != CombatFlightState.STATE_1_FLIGHT) {
-            double searchRange = Math.max(20.0D, Math.max(MAIN_HEIGHT_RANGE, MAIN_PRE_HIT_RANGE) + 10.0D);
+            double searchRange = Math.max(20.0D, Math.max(heightRange.getValue(), preHitRange.getValue()) + 10.0D);
             cachedTarget = actionManager.getNearestVisibleTarget(mc, searchRange, true);
         } else {
             cachedTarget = null;
@@ -548,7 +586,7 @@ public final class ElytraTarget extends Module {
                 boolean stillDescendingOnTarget = velY < -0.05D
                         && cachedTarget != null
                         && cachedTarget.isAlive()
-                        && getDistanceToBox(mc.player.getEyePosition(1.0F), cachedTarget.getBoundingBox()) <= Math.max(MAIN_HEIGHT_RANGE, MAIN_PRE_HIT_RANGE) + 3.0D;
+                        && getDistanceToBox(mc.player.getEyePosition(1.0F), cachedTarget.getBoundingBox()) <= Math.max(heightRange.getValue(), preHitRange.getValue()) + 3.0D;
                 boolean maceStillStriking = (autoMace != null && autoMace.isEnabled() && autoMace.isMidSlamSequence())
                         || CombatStateManager.isMaceSmashLocked();
 
@@ -733,7 +771,7 @@ public final class ElytraTarget extends Module {
 
     private boolean requestPriority3ElytraEquip(boolean isPostHitReequip) {
         if (ElytraHelper.isManualSwapLockActive()
-                || (!isPostHitReequip && (System.currentTimeMillis() - lastAutoArmorSwapMs) < 120L)
+                || (!isPostHitReequip && (System.currentTimeMillis() - lastAutoArmorSwapMs) < Math.round(minSwapSpacingMs.getValue()))
                 || !ActionManager.getInstance().canMutateHotbarSlotThisTick()) {
             return false;
         }
@@ -867,7 +905,8 @@ public final class ElytraTarget extends Module {
         if (elytraEquippedNotGlidingSinceMs == 0L) {
             return false;
         }
-        return (System.currentTimeMillis() - elytraEquippedNotGlidingSinceMs) >= AUTO_GLIDE_IDLE_EQUIP_MS;
+        long idleGlideMs = Math.max(250L, Math.round(idleAutoGlideSec.getValue() * 1000.0D));
+        return (System.currentTimeMillis() - elytraEquippedNotGlidingSinceMs) >= idleGlideMs;
     }
 
     private void updateAirbornePeakAndWindChargeState() {
@@ -921,10 +960,10 @@ public final class ElytraTarget extends Module {
         if (CombatStateManager.isMaceSmashLocked()) {
             return false;
         }
-        if (mc.player.swinging || mc.player.attackAnim > 0.0F || mc.player.hurtTime > 0) {
+        if (mc.player.swinging || mc.player.attackAnim > 0.0F || (skipReequipOnKb.getValue() && mc.player.hurtTime > 0)) {
             return false;
         }
-        if (System.currentTimeMillis() - lastWindChargeOrBlastTimeMs < WIND_CHARGE_SETTLE_DELAY_MS) {
+        if (System.currentTimeMillis() - lastWindChargeOrBlastTimeMs < Math.round(windChargeSettleMs.getValue())) {
             return false;
         }
         if (!swapCommitmentTimer.finished(computeDynamicReequipDelayMs())) {
@@ -955,6 +994,9 @@ public final class ElytraTarget extends Module {
         if (mc.player == null || mc.player.onGround() || isWearingElytra() || getValidElytraSlot() == -1) {
             return false;
         }
+        if (skipReequipOnKb.getValue() && mc.player.hurtTime > 0) {
+            return false;
+        }
         if (!swapCommitmentTimer.finished(computeDynamicReequipDelayMs())) {
             return false;
         }
@@ -974,14 +1016,8 @@ public final class ElytraTarget extends Module {
     }
 
     private double computeDynamicReequipDelayMs() {
-        double baseDelay = reequipDelayMs.getValue();
-        if (!randomization.getValue()) {
-            return Math.max(0.0D, baseDelay);
-        }
-        double minRand = Math.min(minRandomMs.getValue(), maxRandomMs.getValue());
-        double maxRand = Math.max(minRandomMs.getValue(), maxRandomMs.getValue());
-        double extra = maxRand > minRand ? ThreadLocalRandom.current().nextDouble(minRand, maxRand) : minRand;
-        return Math.max(0.0D, baseDelay + extra);
+        boolean gaussian = !"Uniform".equalsIgnoreCase(timingCurve.getValue());
+        return (double) reequipDelayRangeMs.sampleHumanizedMs(gaussian, outlierChancePct.getValue());
     }
 
     public static boolean isWhitelistedFriend(Entity entity) {
@@ -996,6 +1032,9 @@ public final class ElytraTarget extends Module {
      * - Height Range: 6.0 blocks default
      */
     public boolean shouldTriggerPriority1Unequip(LivingEntity target) {
+        if (MaceTarget.shouldDeferAutoElytraUnequip()) {
+            return false;
+        }
         if (target == null || !target.isAlive() || isWhitelistedFriend(target) || mc.player == null
                 || !MaceTarget.isEntityAllowedByAutoMaceTargets(mc, target)) {
             return false;
@@ -1138,7 +1177,7 @@ public final class ElytraTarget extends Module {
         if (mc.player == null || target == null || !mc.player.isFallFlying()) {
             return false;
         }
-        if ((System.currentTimeMillis() - lastElytraEquippedTimeMs) < 220L) {
+        if ((System.currentTimeMillis() - lastElytraEquippedTimeMs) < Math.round(postEquipGraceMs.getValue())) {
             return false;
         }
 
@@ -1181,13 +1220,14 @@ public final class ElytraTarget extends Module {
         double relVx = pvx - evx;
         double relVy = pvy - evy;
         double relVz = pvz - evz;
+        double minSpd = Math.max(0.05D, minDiveSpeed.getValue());
         double relSpeed = Math.sqrt(relVx * relVx + relVy * relVy + relVz * relVz);
-        if (relSpeed < 0.20D) {
+        if (relSpeed < minSpd) {
             return false;
         }
 
         double closingSpeed = (relVx * rx + relVy * ry + relVz * rz) / dist;
-        if (closingSpeed < 0.18D) {
+        if (closingSpeed < Math.max(0.05D, minSpd * 0.90D)) {
             return false;
         }
 
@@ -1204,24 +1244,26 @@ public final class ElytraTarget extends Module {
         // 3D dive angle: 0 = flat, +90 = straight down, -90 = straight up
         double pHoriz = Math.hypot(pvx, pvz);
         double diveAngleDeg = Math.toDegrees(Math.atan2(-pvy, pHoriz));
-        if (diveAngleDeg < 10.0D && mc.player.fallDistance < 1.5F) {
+        double minAngle = minDiveAngleDeg.getValue();
+        double minDrop = getSyncedMinDropDist();
+        if (diveAngleDeg < minAngle && mc.player.fallDistance < (float) minDrop) {
             return false;
         }
 
-        // Close-range emergency cancel: never fly past (or slam into the ground next to) a target inside 3.8m
-        if (dist <= (standingTarget ? 4.1D : 3.6D) && closingSpeed >= 0.30D
-                && (diveAngleDeg >= 15.0D || mc.player.fallDistance >= 1.5F)) {
+        // Close-range emergency cancel: never fly past (or slam into the ground next to) a target inside Close Cancel Dist
+        double closeDist = closeCancelDist.getValue();
+        if (dist <= (standingTarget ? (closeDist + 0.3D) : closeDist) && closingSpeed >= 0.30D
+                && (diveAngleDeg >= Math.max(minAngle, 15.0D) || mc.player.fallDistance >= (float) minDrop)) {
             return true;
         }
 
-        // Angle-, speed-, ping-, and standing-floor-scaled lead window:
-        // Standing targets sit on solid ground (box.minY), so add +0.45t lead to guarantee 1-2 airborne smash ticks before landing
+        // Angle-, speed-, ping-, and standing-floor-scaled lead window scaled by Lead Scale
         double sinDive = Mth.clamp(Math.sin(Math.toRadians(Math.max(0.0D, diveAngleDeg))), 0.0D, 1.0D);
         double speedBonus = Mth.clamp((relSpeed - 1.10D) * 0.45D, 0.0D, 0.65D);
         double pingTicks = Mth.clamp(getLocalPingMs() / 100.0D, 0.0D, 1.4D);
         double standingFloorLead = standingTarget ? 0.45D : 0.0D;
-        double leadTicks = 0.45D + 1.05D * sinDive + speedBonus + pingTicks + standingFloorLead;
-        int fullTicks = Math.min(5, (int) Math.floor(leadTicks));
+        double leadTicks = (0.45D + 1.05D * sinDive + speedBonus + pingTicks + standingFloorLead) * leadScale.getValue();
+        int fullTicks = Math.min(6, Math.max(0, (int) Math.floor(leadTicks)));
         double fracTick = leadTicks - Math.floor(leadTicks);
 
         // Vanilla travelFallFlying() clamps fallDistance to 1.0 whenever vy > -0.5 b/t
@@ -1232,7 +1274,8 @@ public final class ElytraTarget extends Module {
         double simOffX = 0.0D, simOffY = 0.0D, simOffZ = 0.0D;
         double simEvx = evx, simEvy = evy, simEvz = evz;
         double enemyDrag = target.isFallFlying() ? 0.99D : 0.91D;
-        double strikeRadius = standingTarget ? 2.75D : 2.55D;
+        double basePreHit = preHitRange.getValue();
+        double strikeRadius = standingTarget ? (basePreHit + 0.05D) : Math.max(1.5D, basePreHit - 0.15D);
 
         for (int t = 1; t <= fullTicks + 1; t++) {
             double stepFraction = (t <= fullTicks) ? 1.0D : fracTick;
@@ -1546,15 +1589,15 @@ public final class ElytraTarget extends Module {
     }
 
     public float getRange() {
-        return (float) MAIN_HEIGHT_RANGE;
+        return heightRange.getValue().floatValue();
     }
 
     public float getForward() {
-        return (float) MAIN_PRE_HIT_RANGE;
+        return preHitRange.getValue().floatValue();
     }
 
     public double getSyncedMinDropDist() {
-        return MAIN_MIN_DROP_DIST;
+        return minDropDist.getValue();
     }
 
     public boolean isAutomaceSyncEnabled() {

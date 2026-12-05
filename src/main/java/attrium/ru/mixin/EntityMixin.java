@@ -73,16 +73,26 @@ public abstract class EntityMixin {
 
     @ModifyVariable(method = "calculateViewVector(FF)Lnet/minecraft/world/phys/Vec3;", at = @At("HEAD"), ordinal = 0, argsOnly = true)
     private float attrium$packetPitch(float pitch) {
-        if (attrium$isLocalPlayer() && AngleConnection.INSTANCE.shouldApplyPacketRotation()) {
-            return AngleConnection.INSTANCE.getPacketPitch();
+        if (attrium$isLocalPlayer()) {
+            if (attrium.ru.api.module.impl.combat.AutoPearlCatch.hasLockedPacketRotation()) {
+                return attrium.ru.api.module.impl.combat.AutoPearlCatch.getLockedPacketPitch();
+            }
+            if (AngleConnection.INSTANCE.shouldApplyPacketRotation()) {
+                return AngleConnection.INSTANCE.getPacketPitch();
+            }
         }
         return pitch;
     }
 
     @ModifyVariable(method = "calculateViewVector(FF)Lnet/minecraft/world/phys/Vec3;", at = @At("HEAD"), ordinal = 1, argsOnly = true)
     private float attrium$packetYaw(float yaw) {
-        if (attrium$isLocalPlayer() && AngleConnection.INSTANCE.shouldApplyPacketRotation()) {
-            return AngleConnection.INSTANCE.getPacketYaw();
+        if (attrium$isLocalPlayer()) {
+            if (attrium.ru.api.module.impl.combat.AutoPearlCatch.hasLockedPacketRotation()) {
+                return attrium.ru.api.module.impl.combat.AutoPearlCatch.getLockedPacketYaw();
+            }
+            if (AngleConnection.INSTANCE.shouldApplyPacketRotation()) {
+                return AngleConnection.INSTANCE.getPacketYaw();
+            }
         }
         return yaw;
     }

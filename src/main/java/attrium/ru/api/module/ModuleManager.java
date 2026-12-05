@@ -208,6 +208,12 @@ public final class ModuleManager {
 
         register(new AutoSprint());
         register(new ElytraTarget());
+        MoveFix moveFix = new MoveFix();
+        register(moveFix);
+        try {
+            moveFix.setEnabled(true);
+        } catch (Throwable ignored) {
+        }
         register(new Ambience());
         register(new Arrows());
         register(new DashTrail());

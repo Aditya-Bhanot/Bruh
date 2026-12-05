@@ -115,6 +115,11 @@ public class AutoPearlCatch extends Module {
             "Silent (server-synced atomic rotation with MoveFix) or Legit (turns camera)",
             "Silent", "Silent", "Legit"
     ));
+    private final BooleanSetting stopMovement = register(new BooleanSetting(
+            "Stop Movement",
+            "Stops all held WASD, Jump, Shift, and Sprint inputs during PearlCatch so throws never miss",
+            true
+    ));
     private final BooleanSetting autoRevert = register(new BooleanSetting(
             "Auto Revert",
             "Return to your previous hotbar slot after firing the catch projectile",
@@ -128,6 +133,7 @@ public class AutoPearlCatch extends Module {
 
     private int state = STATE_IDLE;
     private int waitTicks = 0;
+    private int groundStopSettleTicks = 0;
     private int revertTicks = 0;
     private int previousSlot = -1;
     private int activeCatchSlot = -1;
@@ -188,6 +194,13 @@ public class AutoPearlCatch extends Module {
         return lockedPacketPitch;
     }
 
+    public static boolean shouldFreezeMovement() {
+        return instance != null
+                && Boolean.TRUE.equals(instance.stopMovement.getValue())
+                && (instance.state != STATE_IDLE || instance.queuedMacroPending);
+    }
+
+
     public static boolean isMacroBusy() {
         return instance != null && (instance.state != STATE_IDLE || instance.queuedMacroPending);
     }
@@ -240,6 +253,7 @@ public class AutoPearlCatch extends Module {
     private void resetState() {
         this.state = STATE_IDLE;
         this.waitTicks = 0;
+        this.groundStopSettleTicks = 0;
         this.revertTicks = 0;
         this.previousSlot = -1;
         this.activeCatchSlot = -1;
@@ -303,6 +317,14 @@ public class AutoPearlCatch extends Module {
             queuedMacroAtMs = nowMs;
         }
 
+        if (shouldFreezeMovement() && mc.player.isSprinting()) {
+            mc.player.setSprinting(false);
+        }
+
+        if (shouldFreezeMovement() && mc.player.isSprinting()) {
+            mc.player.setSprinting(false);
+        }
+
         if (state == STATE_WAIT_BEFORE_AIM || state == STATE_AIM_CATCH || state == STATE_FIRE_CATCH) {
             simPearlX += simPearlVx;
             simPearlY += simPearlVy;
@@ -350,6 +372,10 @@ public class AutoPearlCatch extends Module {
             activeCatchSlot = catchSlot;
             activeCatchIsWindCharge = mc.player.getInventory().getItem(catchSlot).is(Items.WIND_CHARGE);
             isManualCatchSequence = false;
+            groundStopSettleTicks = 0;
+            if (Boolean.TRUE.equals(stopMovement.getValue())) {
+                mc.player.setSprinting(false);
+            }
 
             computePearlLaunchAngles(mc);
 
@@ -395,6 +421,9 @@ public class AutoPearlCatch extends Module {
         if (!Boolean.TRUE.equals(highSpeedLead.getValue())) {
             return;
         }
+        if (Boolean.TRUE.equals(stopMovement.getValue()) && mc.player.onGround()) {
+            return;
+        }
         if (curPitch > STRAIGHT_UP_PITCH_THRESHOLD) {
             return;
         }
@@ -425,6 +454,17 @@ public class AutoPearlCatch extends Module {
     private void handleThrowPearl(Minecraft mc, MaceTarget.ActionManager actionMgr) {
         if (!actionMgr.isSafePreMotionTick()) {
             return;
+        }
+
+        // If stopping movement on ground, let vanilla friction bleed off horizontal sprint momentum (up to 2 ticks)
+        // while keeping the exact Tick-0 locked angle steady (zero BadPacketsJ / AimDuplicateLook).
+        if (Boolean.TRUE.equals(stopMovement.getValue()) && mc.player.onGround()) {
+            mc.player.setSprinting(false);
+            double horizSpeed = Math.hypot(mc.player.getDeltaMovement().x, mc.player.getDeltaMovement().z);
+            if (horizSpeed > 0.05D && groundStopSettleTicks < 2) {
+                groundStopSettleTicks++;
+                return;
+            }
         }
 
         // Fire at the EXACT angle already sent by Tick 0's sendPosition() (zero BadPacketsJ, zero AimDuplicateLook)

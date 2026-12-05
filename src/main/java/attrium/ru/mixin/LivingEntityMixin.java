@@ -19,6 +19,7 @@ import attrium.ru.api.events.impl.SwingDurationEvent;
 import attrium.ru.api.module.impl.combat.aura.Angle;
 import attrium.ru.api.module.impl.combat.aura.AngleConstructor;
 import attrium.ru.api.module.impl.combat.aura.AngleConnection;
+import attrium.ru.api.module.impl.movement.MoveFix;
 import attrium.ru.manager.Manager;
 
 @Mixin(LivingEntity.class)
@@ -79,7 +80,7 @@ public abstract class LivingEntityMixin {
         AngleConnection rotationManager = AngleConnection.INSTANCE;
         Angle rotation = rotationManager.getRotation();
         AngleConstructor plan = rotationManager.getCurrentRotationPlan();
-        if (rotation == null || plan == null || !plan.isMoveCorrection() || plan.isChangeLook()) {
+        if (rotation == null || !MoveFix.isElytraFixActive() || !rotationManager.isMoveCorrectionActive() || (plan != null && plan.isChangeLook())) {
             return;
         }
 

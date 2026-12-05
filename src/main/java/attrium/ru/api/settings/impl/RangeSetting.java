@@ -130,6 +130,43 @@ public class RangeSetting extends Setting<double[]> {
         return ThreadLocalRandom.current().nextDouble(lo, hi);
     }
 
+    /**
+     * Samples a realistic human-like millisecond delay from [lowValue, highValue].
+     * - gaussian=true clusters around the midpoint with sigma = span / 5.0 (truncated bell curve).
+     * - outlierChancePct (0-35%) occasionally adds a natural slow hesitation tail.
+     */
+    public long sampleHumanizedMs(boolean gaussian, double outlierChancePct) {
+        return Math.max(0L, Math.round(sampleHumanizedDouble(gaussian, outlierChancePct)));
+    }
+
+    public double sampleHumanizedDouble(boolean gaussian, double outlierChancePct) {
+        double lo = Math.min(lowValue, highValue);
+        double hi = Math.max(lowValue, highValue);
+        double span = hi - lo;
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+
+        double sampled;
+        if (span <= 1.0E-9D) {
+            sampled = lo;
+        } else if (gaussian) {
+            double mean = (lo + hi) * 0.5D;
+            double stdDev = span / 5.0D;
+            double g = mean + rng.nextGaussian() * stdDev;
+            sampled = Math.max(lo, Math.min(hi, g));
+        } else {
+            sampled = rng.nextDouble(lo, hi);
+        }
+
+        double chance = Math.max(0.0D, Math.min(100.0D, outlierChancePct));
+        if (chance > 0.0D && rng.nextDouble(100.0D) < chance) {
+            double tailBase = span > 10.0D ? span : Math.max(20.0D, hi * 0.25D);
+            double extra = tailBase * rng.nextDouble(0.15D, 0.45D);
+            double ceiling = Math.max(maxLimit, hi + extra);
+            sampled = Math.min(ceiling, Math.max(hi, sampled + extra));
+        }
+        return Math.max(0.0D, sampled);
+    }
+
     private double snapAndClamp(double val) {
         double safe = Double.isFinite(val) ? val : minLimit;
         double clamped = Math.max(minLimit, Math.min(maxLimit, safe));
